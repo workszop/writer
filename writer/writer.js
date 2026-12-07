@@ -1008,15 +1008,32 @@ function download(name, text, type) {
   link.click();
   URL.revokeObjectURL(link.href);
 }
-$('#save-state').onclick = () => {
-  const data = {
+// A snapshot holds the brief, every tile (text, context flag, draft, own instructions, check) and the piece.
+function snapshot() {
+  return {
     app: 'notki-writer', version: 1, savedAt: new Date().toISOString(),
     brief: state.brief,
-    tiles: state.tiles.map(({ text, context, draft }) => ({ text, context, draft })),
+    tiles: state.tiles.map(({ text, context, draft, prompt, check }) => ({ text, context, draft, ...(prompt ? { prompt } : {}), ...(check ? { check } : {}) })),
     piece,
   };
-  download(`writer-${data.savedAt.slice(0, 10)}.json`, JSON.stringify(data, null, 2), 'application/json');
-};
+}
+const saveToDisk = (data = snapshot()) => download(`writer-${data.savedAt.slice(0, 10)}.json`, JSON.stringify(data, null, 2), 'application/json');
+function restore(data) {
+  [...busy.keys()].forEach(cancel);
+  checkpoint(); // Undo brings the previous tiles back
+  state.tiles = (Array.isArray(data.tiles) ? data.tiles : []).map(t => ({
+    ...newTile(String(t.text ?? ''), Boolean(t.context)),
+    draft: String(t.draft ?? ''),
+    ...(t.prompt ? { prompt: String(t.prompt) } : {}),
+    ...(VERDICTS[t.check?.verdict] ? { check: { verdict: t.check.verdict, reason: String(t.check.reason ?? ''), source: String(t.check.source ?? '') } } : {}),
+  }));
+  if (!state.tiles.length) state.tiles = [newTile()];
+  state.brief = String(data.brief ?? '');
+  $('#brief').value = state.brief;
+  showPiece(String(data.piece ?? ''));
+  render();
+}
+$('#save-state').onclick = () => saveToDisk();
 $('#load-state').onclick = () => $('#state-file').click();
 $('#state-file').onchange = async e => {
   const file = e.target.files[0];
@@ -1029,16 +1046,63 @@ $('#state-file').onchange = async e => {
   } catch {
     return notify(`"${file.name}" is not a Writer state file.`);
   }
-  [...busy.keys()].forEach(cancel);
-  checkpoint(); // Undo brings the previous tiles back
-  state.tiles = data.tiles.map(t => ({ ...newTile(String(t.text ?? ''), Boolean(t.context)), draft: String(t.draft ?? '') }));
-  if (!state.tiles.length) state.tiles = [newTile()];
-  state.brief = String(data.brief ?? '');
-  $('#brief').value = state.brief;
-  showPiece(String(data.piece ?? ''));
-  render();
+  restore(data);
   notify(`Loaded ${state.tiles.length} tile${state.tiles.length === 1 ? '' : 's'} from "${file.name}".`, true);
 };
+
+// ---------- clear the workspace, pieces kept in this browser ----------
+const LS_SAVED = 'writer.saved.v1'; // [{ name, ...snapshot }], newest first
+function savedPieces() {
+  try { const list = JSON.parse(localStorage.getItem(LS_SAVED)); return Array.isArray(list) ? list : []; } catch { return []; }
+}
+function storeSaved(list) { localStorage.setItem(LS_SAVED, JSON.stringify(list)); }
+const hasWork = () => Boolean(state.brief.trim() || piece.trim() || state.tiles.some(t => t.text.trim() || t.draft.trim()));
+function pieceName(data) {
+  const first = [data.piece, data.brief, ...data.tiles.map(t => t.text)].map(t => String(t || '').trim()).find(Boolean) || 'Untitled';
+  const line = first.split('\n')[0].replace(/^#+\s*/, '');
+  return line.length > 60 ? line.slice(0, 57) + '…' : line;
+}
+function clearWorkspace() {
+  restore({ tiles: [], brief: '', piece: '' });
+  $('#clear-dialog').close();
+}
+function renderSaved() {
+  const list = savedPieces();
+  $('#saved-wrap').hidden = !list.length;
+  $('#saved-list').replaceChildren(...list.map((item, i) => {
+    const row = el('li', { className: 'saved-item' });
+    const open = el('button', { type: 'button', className: 'link-btn', textContent: 'Open' });
+    open.onclick = () => { restore(item); $('#clear-dialog').close(); notify(`Opened "${item.name}".`, true); };
+    const remove = el('button', { type: 'button', className: 'link-btn', textContent: 'Delete' });
+    remove.onclick = () => { storeSaved(savedPieces().filter((_, j) => j !== i)); renderSaved(); };
+    row.append(el('span', { className: 'saved-name', textContent: item.name, title: item.name }),
+      el('span', { className: 'saved-date', textContent: String(item.savedAt || '').slice(0, 10) }), open, remove);
+    return row;
+  }));
+}
+$('#clear').onclick = () => {
+  const work = hasWork();
+  $('#clear-lead').textContent = work
+    ? 'Would you like to keep the current work before the workspace is cleared?'
+    : 'The workspace is empty. You can open a piece kept in this browser.';
+  for (const id of ['#clear-browser', '#clear-disk', '#clear-drop']) $(id).hidden = !work;
+  $('#clear-error').hidden = true;
+  renderSaved();
+  $('#clear-dialog').showModal();
+};
+$('#clear-browser').onclick = () => {
+  const data = snapshot();
+  try {
+    storeSaved([{ name: pieceName(data), ...data }, ...savedPieces()]);
+  } catch {
+    $('#clear-error').hidden = false; // storage full or unavailable: nothing is cleared
+    return;
+  }
+  clearWorkspace();
+  notify('Saved in this browser. Open it again from Clear.', true);
+};
+$('#clear-disk').onclick = () => { saveToDisk(); clearWorkspace(); notify('Saved to a file. Open it again with Upload.', true); };
+$('#clear-drop').onclick = clearWorkspace;
 // DOM contract: the output says whether the piece was written with the humanizer-pl rules.
 function setHumanized(on) {
   $('#output').dataset.humanized = String(on);

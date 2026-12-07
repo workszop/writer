@@ -272,7 +272,7 @@ dialog label.check {
 @media (max-width: 1500px) { .edu-app-title { font-size: 30px; } }
 /* Too little room for a readable model name: the gear alone, the name stays in its tooltip. */
 @media (max-width: 1340px) { #model-name { display: none; } }
-@media (max-width: 1000px) { .btn-text, #undo { display: none; } .edu-header .btn { padding: 10px 14px; } }
+@media (max-width: 1100px) { .btn-text, #undo { display: none; } .edu-header .btn { padding: 10px 14px; } }
 @media (max-width: 768px) {
     .edu-app-title { font-size: 24px; }
     .edu-logo { width: 48px; height: 48px; }
@@ -295,3 +295,13 @@ dialog label.check {
 /* The piece is edited in place once it is written. */
 .output article[contenteditable]:not([contenteditable="false"]):hover { border-color: var(--line-strong); }
 .output article:focus-visible { outline: 3px solid transparent; border-color: var(--ink); box-shadow: var(--focus-ring); }
+
+/* ─── Clear the workspace ─── */
+#clear-lead { margin: 8px 0 18px; color: var(--ink-2); }
+.clear-options { display: flex; flex-direction: column; gap: 10px; }
+.clear-options .btn { justify-content: center; }
+#saved-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 220px; overflow-y: auto; border: 1px solid var(--line-2); border-radius: var(--r-md); }
+.saved-item { display: flex; align-items: baseline; gap: 14px; padding: 10px 14px; }
+.saved-item + .saved-item { border-top: 1px solid var(--line); }
+.saved-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved-date { flex: none; font-family: var(--font-mono); font-size: 12px; color: var(--ink-2); }

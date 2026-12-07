@@ -190,6 +190,35 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   ok('tile settings: undo removes the instructions; no page errors', await p.evaluate(() => document.querySelector('.tile[data-id="a"]').dataset.hasPrompt) === 'false' && errs.length === 0, errs.join());
   await p.context().close(); }
 
+// 7d clear the workspace: save in browser / to disk / drop, reopen
+{ const tiles = [{ id: 'a', text: 'First note.', context: false, draft: '', prompt: 'Short.', check: { verdict: 'supported', reason: 'r', source: '' } }, { id: 'c', text: 'Background.', context: true, draft: '' }];
+  const { p, errs } = await open({ 'notki.writer.v1': { brief: 'An essay on tea', tiles } });
+  const ws = () => p.evaluate(() => ({ tiles: [...document.querySelectorAll('.tile textarea')].map(t => t.value), brief: document.querySelector('#brief').value, open: document.querySelector('#clear-dialog').open }));
+  await p.click('#clear');
+  ok('clear: asks before clearing, three choices and cancel', await p.evaluate(() => document.querySelector('#clear-dialog').open && ['#clear-browser', '#clear-disk', '#clear-drop'].every(s => !document.querySelector(s).hidden)));
+  await p.click('#clear-dialog [value="close"]');
+  ok('clear: cancel keeps the work', (await ws()).tiles.length === 2);
+  await p.click('#clear'); await p.click('#clear-browser');
+  let w = await ws();
+  ok('clear: save in browser empties the workspace', w.tiles.join() === '' && w.tiles.length === 1 && w.brief === '' && !w.open, JSON.stringify(w));
+  await p.reload(); await p.waitForSelector('.tile');
+  await p.click('#clear');
+  ok('clear: empty workspace offers only the kept piece', await p.evaluate(() => document.querySelector('#clear-browser').hidden && document.querySelector('.saved-name')?.textContent === 'An essay on tea'));
+  await p.click('.saved-item .link-btn >> nth=0');
+  w = await ws();
+  ok('clear: kept piece reopens with tiles, brief, instructions and check', w.tiles.join('|') === 'First note.|Background.' && w.brief === 'An essay on tea' && await p.evaluate(() => { const t = document.querySelector('.tile'); return t.dataset.hasPrompt === 'true' && t.dataset.check === 'supported' && document.querySelectorAll('.tile.is-context').length === 1; }), JSON.stringify(w));
+  await p.click('#clear');
+  const [dl] = await Promise.all([p.waitForEvent('download'), p.click('#clear-disk')]);
+  w = await ws();
+  ok('clear: save to disk downloads a file and clears', /^writer-.*\.json$/.test(dl.suggestedFilename()) && w.tiles.join() === '' && w.brief === '', dl.suggestedFilename());
+  await p.click('#undo');
+  ok('clear: undo brings the tiles back', (await ws()).tiles.length === 2);
+  await p.click('#clear'); await p.click('#clear-drop');
+  ok('clear: without saving clears; no page errors', (await ws()).tiles.join() === '' && errs.length === 0, errs.join());
+  await p.click('#clear'); await p.click('.saved-item .link-btn >> nth=1');
+  ok('clear: a kept piece can be deleted', await p.evaluate(() => document.querySelector('#saved-wrap').hidden && JSON.parse(localStorage['writer.saved.v1']).length === 0));
+  await p.context().close(); }
+
 // 8 load models: openrouter keyless; openai needs key
 { const { p, reqs } = await open(ai('openrouter', 'openai/gpt-6-luna'), { 'openrouter.ai/api/v1/models': { type: 'application/json', body: JSON.stringify({ data: [{ id: 'zeta/z-1', architecture: { output_modalities: ['text'] } }, { id: 'alpha/img', architecture: { output_modalities: ['image'] } }, { id: 'alpha/a-1', architecture: { output_modalities: ['text'] } }] }) } });
   await p.click('#open-settings'); await p.click('#load-models');
