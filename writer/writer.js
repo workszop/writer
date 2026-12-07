@@ -97,6 +97,7 @@ Each tile is either a story part (numbered, in the order it appears in the artic
 Context tiles inform the writing but are never reproduced as passages of the article.
 Write in the language the author's tiles are written in, unless the brief says otherwise.
 Stay with the author's own claims and facts; do not invent quotes, numbers or sources.
+A part or a context tile can carry <instructions> from the author: follow them for that tile only, and where they conflict with the brief, they win for that tile.
 Reply with the requested text only: no preamble, no notes to the author, no closing remarks.`;
 
 // ─── Polish pieces ───
@@ -141,6 +142,7 @@ const ICONS = {
   grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
   expand: '<path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  tune: '<path d="M14 17H5"/><path d="M19 7h-9"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
   question: '<path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
@@ -255,7 +257,7 @@ function renderTile(tile) {
 
   const head = el('div', { className: 'tile-head' });
   const handle = el('span', { className: 'handle', draggable: true, title: 'Drag to rearrange' }, icon('grip', 16));
-  const badge = el('span', { className: 'badge', textContent: tile.context ? 'Context' : `Part ${partNumber(tile)}` });
+  const badge = numberControl(tile);
   const remove = el('button', { className: 'icon-btn', title: 'Delete tile', ariaLabel: 'Delete tile' }, icon('x', 16));
   remove.onclick = () => { checkpoint(); cancel(tile.id); cancel(checkId(tile)); state.tiles = state.tiles.filter(t => t !== tile); if (!state.tiles.length) state.tiles = [newTile()]; render(); };
   const expand = el('button', { className: 'icon-btn expand', title: 'Open in a large window', ariaLabel: 'Open in a large window' }, icon('expand', 16));
@@ -303,7 +305,12 @@ function renderTile(tile) {
   const ctx = actionButton('context', 'Context', 'Use as background only; no text is written directly from it');
   ctx.setAttribute('aria-pressed', String(tile.context));
   ctx.onclick = () => { checkpoint(); cancel(tile.id); tile.context = !tile.context; render(); };
-  actions.append(gen, split, ctx, numberControl(tile));
+  const prefs = actionButton('tune', 'Settings', tile.prompt ? 'This tile has its own instructions. Click to change them.' : 'Settings of this tile: its own instructions for the model');
+  prefs.classList.add('tile-prefs');
+  prefs.setAttribute('aria-pressed', String(Boolean(tile.prompt)));
+  prefs.onclick = () => openTileSettings(tile);
+  actions.append(gen, split, ctx, prefs);
+  node.dataset.hasPrompt = String(Boolean(tile.prompt));
   node.append(actions);
 
   wireDrag(node, handle, tile);
@@ -382,8 +389,9 @@ function renderEditor() {
 }
 function editedTile() { return state.tiles.find(t => t.id === editingTile); }
 
-// The fourth button: shows which part of the story the tile is; click to type a new position.
+// The badge in the tile head: shows which part of the story the tile is; click to type a new position.
 function numberControl(tile) {
+  if (tile.context) return el('span', { className: 'badge', textContent: 'Context' });
   if (editingNumber === tile.id) {
     const input = el('input', { className: 'num-input', type: 'number', min: 1, max: storyTiles().length, value: partNumber(tile), ariaLabel: 'Part number' });
     const done = commit => {
@@ -396,11 +404,19 @@ function numberControl(tile) {
     input.onblur = () => done(true);
     return input;
   }
-  const btn = el('button', { className: 'act', title: 'Which part of the story this is. Click to change.' },
-    `<span class="num">${tile.context ? '–' : partNumber(tile)}</span><span>Number</span>`);
-  btn.disabled = tile.context;
+  const btn = el('button', { className: 'badge badge-btn', textContent: `Part ${partNumber(tile)}`, title: 'Which part of the story this is. Click to change the number.' });
   btn.onclick = () => { editingNumber = tile.id; render(); };
   return btn;
+}
+
+// ---------- tile settings ----------
+let settingsTile = null; // tile id open in the tile settings window
+function openTileSettings(tile) {
+  settingsTile = tile.id;
+  $('#tile-settings-title').textContent = tile.context ? 'Context tile settings' : `Part ${partNumber(tile)} settings`;
+  $('#tile-prompt').value = tile.prompt || '';
+  $('#tile-settings').showModal();
+  $('#tile-prompt').focus();
 }
 
 function moveToPart(tile, n) {
@@ -696,19 +712,21 @@ function parseCheck(raw, context) {
   return { verdict, reason: squash(String(data.reason ?? '')), source: quoted ? source : '' };
 }
 
+// A tile's own instructions travel with it wherever the tile is sent to the model.
+const tilePrompt = tile => ((tile.prompt || '').trim() ? `\n<instructions>\n${tile.prompt.trim()}\n</instructions>` : '');
 function contextBlock() {
   const brief = state.brief.trim();
   const context = state.tiles.filter(t => t.context && t.text.trim());
   return [
     brief && `<brief>\n${brief}\n</brief>`,
-    ...context.map(t => `<context>\n${t.text.trim()}\n</context>`),
+    ...context.map(t => `<context>\n${t.text.trim()}${tilePrompt(t)}\n</context>`),
   ].filter(Boolean).join('\n\n');
 }
 
 function partsBlock(parts) {
   return parts.map((t, i) => {
     const draft = t.draft.trim() ? `\n<draft>\n${t.draft.trim()}\n</draft>` : '';
-    return `<part number="${i + 1}">\n<notes>\n${t.text.trim()}\n</notes>${draft}\n</part>`;
+    return `<part number="${i + 1}">\n<notes>\n${t.text.trim()}\n</notes>${tilePrompt(t)}${draft}\n</part>`;
   }).join('\n\n');
 }
 
@@ -969,6 +987,15 @@ $('#editor-generate').onclick = () => {
   if (tile) busy.has(tile.id) ? cancel(tile.id) : generateTile(tile);
 };
 $('#editor').onclose = () => { editingTile = null; render(); };
+$('#tile-settings').onclose = () => {
+  const tile = state.tiles.find(t => t.id === settingsTile);
+  settingsTile = null;
+  const prompt = $('#tile-prompt').value.trim();
+  if (!tile || prompt === (tile.prompt || '')) return;
+  checkpoint();
+  tile.prompt = prompt;
+  render();
+};
 $('#settings').onclose = () => notify('');
 
 // ---------- download / upload the whole state ----------

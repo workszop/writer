@@ -200,10 +200,13 @@ body { font-size: var(--body); line-height: 1.6; -webkit-font-smoothing: antiali
 .is-context .act:hover:not(:disabled) { background: var(--surface); }
 .act:disabled { opacity: .45; cursor: default; }
 .act[aria-pressed="true"], .act[aria-pressed="true"]:hover { background: var(--ink); color: var(--paper); }
+.badge-btn { border: none; cursor: pointer; }
+.badge-btn:hover { background: var(--ink-2); }
+#tile-prompt { width: 100%; resize: vertical; }
 .act .num { font-family: var(--font-display); font-size: 17px; font-weight: 700; line-height: 18px; }
 .num-input {
-    width: 100%; text-align: center; border: 1px solid var(--line-strong); border-radius: var(--r-sm);
-    font-family: var(--font-display); font-weight: 700; font-size: 17px; color: var(--ink); background: var(--surface);
+    width: 64px; text-align: center; border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+    font-family: var(--font-display); font-weight: 700; font-size: 15px; color: var(--ink); background: var(--surface);
 }
 
 .add-tile {

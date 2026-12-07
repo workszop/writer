@@ -170,6 +170,26 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
     await o.p.context().close(); }
 }
 
+// 7c number in the tile head, per-tile settings with own instructions
+{ const tiles = [{ id: 'a', text: 'First.', context: false, draft: '' }, { id: 'b', text: 'Second.', context: false, draft: '' }];
+  const { p, reqs, errs } = await open({ ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), 'notki.writer.v1': { brief: '', tiles } }, { 'chat/completions': { body: sse([{ choices: [{ delta: { content: 'Done' }, finish_reason: 'stop' }] }]) } });
+  await p.click('.tile[data-id="b"] .tile-head .badge-btn');
+  await p.fill('.tile-head .num-input', '1'); await p.keyboard.press('Enter');
+  ok('number: changed from the badge in the tile head', await p.evaluate(() => [...document.querySelectorAll('.tile')].map(t => t.dataset.id + ':' + t.querySelector('.badge').textContent).join()) === 'b:Part 1,a:Part 2');
+  ok('number: no number control left in the bottom row', await p.evaluate(() => !document.querySelector('.tile-actions .num, .tile-actions .num-input') && document.querySelector('.tile-actions .act:nth-child(4)').textContent === 'Settings'));
+  await p.click('.tile[data-id="a"] .tile-prefs');
+  ok('tile settings: opens with the part in its title', await p.evaluate(() => document.querySelector('#tile-settings').open && document.querySelector('#tile-settings-title').textContent === 'Part 2 settings'));
+  await p.fill('#tile-prompt', 'Three sentences only.'); await p.click('#tile-settings .btn-primary');
+  await p.waitForFunction(() => document.querySelector('.tile[data-id="a"]').dataset.hasPrompt === 'true', null, { timeout: 3000 }).catch(() => {});
+  ok('tile settings: instructions saved and flagged on the tile', await p.evaluate(() => { const t = document.querySelector('.tile[data-id="a"]'); return t.dataset.hasPrompt === 'true' && t.querySelector('.tile-prefs').getAttribute('aria-pressed') === 'true' && document.querySelector('.tile[data-id="b"]').dataset.hasPrompt === 'false' && JSON.parse(localStorage['notki.writer.v1']).tiles[1].prompt === 'Three sentences only.'; }));
+  await p.click('.tile[data-id="a"] .act >> nth=0');
+  await p.waitForFunction(() => document.querySelector('.draft p')?.textContent, null, { timeout: 5000 }).catch(() => {});
+  const sent = reqs[0]?.body.messages[1].content || '';
+  ok('tile settings: instructions go to the model with that part only', /<part number="2">\s*<notes>\s*First\.\s*<\/notes>\s*<instructions>\s*Three sentences only\./.test(sent) && sent.match(/<instructions>/g).length === 1, sent.slice(0, 400));
+  await p.click('#undo'); await p.click('#undo');
+  ok('tile settings: undo removes the instructions; no page errors', await p.evaluate(() => document.querySelector('.tile[data-id="a"]').dataset.hasPrompt) === 'false' && errs.length === 0, errs.join());
+  await p.context().close(); }
+
 // 8 load models: openrouter keyless; openai needs key
 { const { p, reqs } = await open(ai('openrouter', 'openai/gpt-6-luna'), { 'openrouter.ai/api/v1/models': { type: 'application/json', body: JSON.stringify({ data: [{ id: 'zeta/z-1', architecture: { output_modalities: ['text'] } }, { id: 'alpha/img', architecture: { output_modalities: ['image'] } }, { id: 'alpha/a-1', architecture: { output_modalities: ['text'] } }] }) } });
   await p.click('#open-settings'); await p.click('#load-models');

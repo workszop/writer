@@ -96,6 +96,18 @@
   </form>
 </dialog>
 
+<dialog id="tile-settings" aria-labelledby="tile-settings-title">
+  <form method="dialog">
+    <h2 id="tile-settings-title">Tile settings</h2>
+    <label class="label" for="tile-prompt">Instructions for this tile</label>
+    <textarea class="input" id="tile-prompt" rows="6" placeholder="e.g. Keep it to three sentences. Open with a question. Write this part as a list."></textarea>
+    <p class="hint">Sent to the model together with this tile, on top of the brief. Leave empty to use the brief alone.</p>
+    <div class="flex dialog-actions">
+      <button class="btn btn-primary" value="close">Done</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="editor" aria-labelledby="editor-badge">
   <form method="dialog">
     <div class="editor-head">
