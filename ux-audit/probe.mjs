@@ -225,6 +225,14 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   await p.fill('.tile textarea', 'notes'); await p.click('#generate-all');
   await p.waitForFunction(() => document.querySelector('#output-text').textContent.includes('Body'), null, { timeout: 5000 }).catch(() => {});
   ok('generate piece still works', (await p.textContent('#output-text')).includes('Body') && errs.length === 0, errs.join());
+  await p.waitForFunction(() => document.querySelector('#output').dataset.editable === 'true', null, { timeout: 5000 }).catch(() => {});
+  const tilesBefore = await p.locator('.tile').count();
+  await p.click('#output-text'); await p.keyboard.press('Control+End'); await p.keyboard.type(' EDITED');
+  await p.click('#piece-to-tile');
+  const made = await p.evaluate(() => [...document.querySelectorAll('.tile textarea')].at(-1).value);
+  ok('piece: editable in place, and the edited text becomes a new tile', await p.locator('.tile').count() === tilesBefore + 1 && made.includes('Body') && made.endsWith('EDITED'), made);
+  await p.click('#undo');
+  ok('piece: undo removes the made tile', await p.locator('.tile').count() === tilesBefore);
   await p.context().close(); }
 
 // 11 fixed tile size + floating editor

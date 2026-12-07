@@ -836,6 +836,7 @@ Write the complete piece. Follow the parts in this order and cover every one of 
     const finish = humanize ? fixPolishPunctuation : text => text;
     piece = '';
     target.textContent = '';
+    setPieceEditable(false);
     setHumanized(humanize);
     output.hidden = false;
     output.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -845,6 +846,7 @@ Write the complete piece. Follow the parts in this order and cover every one of 
     }));
     target.textContent = piece;
   });
+  job.finally(() => setPieceEditable(true));
   renderAllButton();
   return job;
 }
@@ -1054,6 +1056,24 @@ $('#copy-output').onclick = async e => {
   e.target.textContent = 'Copied';
   setTimeout(() => { e.target.textContent = 'Copy'; }, 1500);
 };
+// The finished piece can be edited in place; Copy, Download and "Make a tile" use the edited text.
+function setPieceEditable(on) {
+  const target = $('#output-text');
+  target.contentEditable = on ? 'plaintext-only' : 'false';
+  if (on && target.contentEditable !== 'plaintext-only') target.contentEditable = 'true'; // older browsers
+  $('#output').dataset.editable = String(on);
+  $('#piece-to-tile').disabled = !on;
+}
+$('#output-text').oninput = e => { piece = e.target.innerText.replace(/\n$/, ''); };
+$('#piece-to-tile').onclick = () => {
+  if (!piece.trim()) return notify('There is no piece to turn into a tile yet.');
+  checkpoint();
+  const tile = newTile(piece.trim());
+  state.tiles.push(tile);
+  render();
+  $(`[data-id="${tile.id}"]`).scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
+setPieceEditable(true);
 $('#download-output').onclick = () => download('piece.md', piece, 'text/markdown');
 
 renderAiState();

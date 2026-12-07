@@ -291,3 +291,7 @@ dialog label.check {
     .btn { padding: 10px 12px; }
 }
 @media (prefers-reduced-motion: reduce) { .icon-spin { animation-duration: 3s; } }
+
+/* The piece is edited in place once it is written. */
+.output article[contenteditable]:not([contenteditable="false"]):hover { border-color: var(--line-strong); }
+.output article:focus-visible { outline: 3px solid transparent; border-color: var(--ink); box-shadow: var(--focus-ring); }

@@ -64,11 +64,12 @@
 
   <section class="band output" id="output" hidden>
     <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg></span><h2>The piece</h2><span class="rule"></span>
+      <button class="btn btn-ghost" id="piece-to-tile" title="Add the piece as a new tile, to rework it or build on it">Make a tile</button>
       <button class="btn btn-ghost" id="copy-output">Copy</button>
       <button class="btn btn-ghost" id="download-output">Download .md</button>
     </div>
     <p class="hint" id="piece-note" hidden>Polish piece: written with the humanizer-pl rules. You can switch this off in the model settings.</p>
-    <article id="output-text" aria-live="polite"></article>
+    <article id="output-text" aria-live="polite" aria-label="The piece, editable" spellcheck="true"></article>
   </section>
 </main>
 
