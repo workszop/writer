@@ -1,0 +1,294 @@
+import { chromium } from '/home/andrzey/.hermes/hermes-office/node_modules/playwright/index.mjs';
+const URL = 'file:///home/andrzey/git-claude/writer/writer/index.html';
+const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+let pass = 0, fail = 0;
+const ok = (name, cond, extra = '') => { cond ? pass++ : fail++; console.log(cond ? 'PASS' : 'FAIL', name, cond ? '' : extra); };
+const sse = events => events.map(e => 'data: ' + (typeof e === 'string' ? e : JSON.stringify(e)) + '\n\n').join('');
+const WORKER = 'agent.andrzey-jankowski.workers.dev';
+
+async function open(seed = {}, routes = {}) {
+  const ctx = await b.newContext();
+  const p = await ctx.newPage();
+  const reqs = [], errs = [];
+  p.on('pageerror', e => errs.push(e.message));
+  await p.addInitScript(seed => { if (!sessionStorage.seeded) { for (const [k, v] of Object.entries(seed)) localStorage.setItem(k, JSON.stringify(v)); sessionStorage.seeded = 1; } }, seed);
+  await ctx.route(/^https:\/\/(?!fonts\.)/, async route => {
+    const r = route.request(); const u = r.url();
+    reqs.push({ url: u, headers: r.headers(), body: r.postDataJSON?.() ?? null, method: r.method() });
+    const hit = Object.entries(routes).find(([k]) => u.includes(k));
+    if (!hit) return route.fulfill({ status: 599, body: 'unmocked' });
+    const v = hit[1];
+    return route.fulfill({ status: v.status || 200, contentType: v.type || 'text/event-stream', body: v.body, headers: { 'access-control-allow-origin': '*' } });
+  });
+  await p.goto(URL);
+  await p.waitForSelector('.tile');
+  const data = () => p.evaluate(() => ({ ...document.body.dataset }));
+  return { p, reqs, errs, data, ctx };
+}
+const ai = (provider, model, keys = {}) => ({ 'writer.ai.v1': { provider, model, keys: { openai: '', gemini: '', claude: '', openrouter: '', ...keys } } });
+async function generate(p, text = 'Notes about tea') {
+  await p.fill('.tile textarea', text);
+  await p.click('.tile .act >> nth=0');
+  await p.waitForFunction(() => document.querySelector('.draft p')?.textContent || !document.querySelector('#notice').hidden, null, { timeout: 5000 });
+  return { draft: await p.evaluate(() => document.querySelector('.draft p')?.textContent || ''), notice: await p.locator('#notice').textContent() };
+}
+
+// 1 fresh visitor
+{ const { p, data, errs } = await open();
+  const d = await data();
+  ok('fresh default openai/gpt-6-luna', d.provider === 'openai' && d.model === 'gpt-6-luna' && d.hasKey === 'false', JSON.stringify(d));
+  await p.click('#open-settings');
+  ok('provider list', (await p.locator('#provider option').allTextContents()).join() === 'OpenAI,Gemini,Claude,OpenRouter');
+  ok('key box empty', await p.inputValue('#api-key') === '');
+  ok('autocomplete new-password', await p.getAttribute('#api-key', 'autocomplete') === 'new-password');
+  await p.fill('#api-key', 'sk-FAKEopenai');
+  ok('has-key true after typing', (await data()).hasKey === 'true');
+  await p.selectOption('#provider', 'openrouter');
+  let d2 = await data();
+  ok('switch to openrouter resets model + empty key', d2.provider === 'openrouter' && d2.model === 'openai/gpt-6-luna' && d2.hasKey === 'false' && await p.inputValue('#api-key') === '');
+  await p.fill('#api-key', 'AIzaFAKEwrong');
+  ok('wrong-slot note', (await p.textContent('#key-note')).includes('Gemini'));
+  await p.selectOption('#model', '__custom__');
+  await p.fill('#custom-model', 'x-ai/some-model');
+  ok('custom model id', (await data()).model === 'x-ai/some-model');
+  await p.click('#close-settings');
+  await p.reload(); await p.waitForSelector('.tile');
+  const d3 = await data();
+  ok('settings persist over reload', d3.provider === 'openrouter' && d3.model === 'x-ai/some-model', JSON.stringify(d3));
+  await p.click('#open-settings');
+  ok('custom model shown after reload', await p.inputValue('#custom-model') === 'x-ai/some-model' && await p.isVisible('#custom-model'));
+  await p.selectOption('#provider', 'openai');
+  ok('openai key kept in own slot', await p.inputValue('#api-key') === 'sk-FAKEopenai');
+  ok('no page errors', errs.length === 0, errs.join()); await p.context().close(); }
+
+// 2 duplicate key cleared, different key kept; saved provider survives
+{ const { p } = await open(ai('claude', 'claude-sonnet-5-5', { claude: 'sk-ant-FAKE1', openai: 'sk-ant-FAKE1', gemini: 'sk-FAKEother' }));
+  const st = await p.evaluate(() => JSON.parse(localStorage.getItem('writer.ai.v1')));
+  ok('copied key cleared from wrong slot', st.keys.openai === '' && st.keys.claude === 'sk-ant-FAKE1');
+  ok('different wrong key kept', st.keys.gemini === 'sk-FAKEother');
+  ok('saved provider/model kept', st.provider === 'claude' && st.model === 'claude-sonnet-5-5'); await p.context().close(); }
+
+// 3 legacy migration
+{ const { p, data } = await open({ 'notki.writer.v1': { apiKey: 'sk-ant-FAKElegacy', model: 'claude-fable-5-2', brief: 'b', tiles: [] } });
+  const d = await data();
+  ok('legacy claude user migrated', d.provider === 'claude' && d.model === 'claude-fable-5-2' && d.hasKey === 'true', JSON.stringify(d));
+  await p.reload(); await p.waitForSelector('.tile');
+  const st = await p.evaluate(() => [JSON.parse(localStorage.getItem('writer.ai.v1')), JSON.parse(localStorage.getItem('notki.writer.v1'))]);
+  ok('legacy key survives reload, removed from tile store', st[0].keys.claude === 'sk-ant-FAKElegacy' && !('apiKey' in st[1]) && (await data()).hasKey === 'true'); await p.context().close(); }
+
+// 4 key gate: no key, no request
+{ const { p, reqs } = await open(ai('openrouter', 'openai/gpt-6-luna'));
+  const r = await generate(p);
+  ok('key gate message + dialog + no request', /Add your OpenRouter API key/.test(r.notice) && await p.locator('#settings').evaluate(d => d.open) && reqs.length === 0, r.notice + reqs.length); await p.context().close(); }
+
+// 5 providers streaming
+const cases = [
+  ['openai', 'gpt-6-luna', 'sk-FAKEoa', 'api.openai.com/v1/responses',
+    [{ type: 'response.created' }, { type: 'response.output_text.delta', delta: 'Hello ' }, { type: 'response.output_text.delta', delta: 'tea' }, { type: 'response.completed', response: { status: 'completed' } }],
+    r => r.headers.authorization === 'Bearer sk-FAKEoa' && r.body.model === 'gpt-6-luna' && r.body.stream === true && typeof r.body.instructions === 'string' && r.body.input[0].content[0].type === 'input_text' && !('temperature' in r.body)],
+  ['gemini', 'gemini-3.6-flash', 'AIzaFAKEg', 'gemini-3.6-flash:streamGenerateContent',
+    [{ candidates: [{ content: { parts: [{ text: 'secret thought', thought: true }] } }] }, { candidates: [{ content: { parts: [{ text: 'Hello ' }] } }] }, { candidates: [{ content: { parts: [{ text: 'tea' }] }, finishReason: 'STOP' }] }],
+    r => r.headers['x-goog-api-key'] === 'AIzaFAKEg' && !r.url.includes('AIzaFAKEg') && r.body.systemInstruction && !r.body.generationConfig],
+  ['claude', 'claude-opus-5-5', 'sk-ant-FAKEc', 'api.anthropic.com/v1/messages',
+    [{ type: 'message_start' }, { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'secret thought' } }, { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hello ' } }, { type: 'content_block_delta', delta: { type: 'text_delta', text: 'tea' } }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }],
+    r => r.headers['x-api-key'] === 'sk-ant-FAKEc' && r.headers['anthropic-dangerous-direct-browser-access'] === 'true' && r.body.max_tokens === 16000 && r.body.stream && !('temperature' in r.body) && r.body.messages.length === 1],
+  ['openrouter', 'anthropic/claude-sonnet-5.5', 'sk-or-FAKEr', 'openrouter.ai/api/v1/chat/completions',
+    [': OPENROUTER PROCESSING', { choices: [{ delta: { content: 'Hello ' }, finish_reason: null }] }, { choices: [{ delta: { content: 'tea' }, finish_reason: 'stop' }] }, '[DONE]'],
+    r => r.headers.authorization === 'Bearer sk-or-FAKEr' && r.body.model === 'anthropic/claude-sonnet-5.5' && r.body.messages[0].role === 'system' && r.body.messages[1].role === 'user' && r.body.stream === true],
+];
+for (const [prov, model, key, urlPart, events, check] of cases) {
+  const body = sse(events).replace('data: : OPENROUTER PROCESSING', ': OPENROUTER PROCESSING');
+  const { p, reqs, errs } = await open(ai(prov, model, { [prov]: key }), { [urlPart]: { body } });
+  const r = await generate(p);
+  ok(`${prov}: streamed text, thinking skipped`, r.draft === 'Hello tea', JSON.stringify(r));
+  ok(`${prov}: one request to the right endpoint, well formed`, reqs.length === 1 && reqs[0].url.includes(urlPart) && check(reqs[0]), JSON.stringify(reqs.map(q => [q.url, q.headers, q.body])).slice(0, 600));
+  ok(`${prov}: no page errors`, errs.length === 0, errs.join());
+  await p.context().close();
+}
+
+// 6 truncated / blocked / http error / redaction
+{ const { p } = await open(ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), { 'chat/completions': { body: sse([{ choices: [{ delta: { content: 'Half' }, finish_reason: 'length' }] }]) } });
+  const r = await generate(p); ok('truncated reply flagged', r.draft === 'Half' && /length limit/.test(await p.textContent('#notice')), JSON.stringify(r)); await p.context().close(); }
+{ const { p } = await open(ai('gemini', 'gemini-3.6-flash', { gemini: 'AIzaFAKEg' }), { 'streamGenerateContent': { body: sse([{ candidates: [{ finishReason: 'SAFETY' }] }]) } });
+  const r = await generate(p); ok('blocked reply is an error', /declined/.test(r.notice), JSON.stringify(r)); await p.context().close(); }
+{ const { p } = await open(ai('openai', 'gpt-6-luna', { openai: 'sk-FAKEoa' }), { 'v1/responses': { status: 400, type: 'application/json', body: JSON.stringify({ error: { message: 'Bad thing with key sk-FAKEoa here' } }) } });
+  const r = await generate(p); ok('http error shown, key redacted', /OpenAI error 400/.test(r.notice) && !r.notice.includes('sk-FAKEoa') && r.notice.includes('[key]'), r.notice); await p.context().close(); }
+{ const { p } = await open(ai('gemini', 'gemini-3.6-flash', { gemini: 'AIzaFAKEg' }), { 'streamGenerateContent': { status: 400, type: 'application/json', body: JSON.stringify({ error: { message: 'API key not valid. Please pass a valid API key.' } }) } });
+  const r = await generate(p); ok('gemini bad key message', /Gemini API key was rejected/.test(r.notice), r.notice); await p.context().close(); }
+
+// 7 split via prompt JSON (fenced) and via claude schema
+{ const fenced = '```json\n{"tiles": ["One thesis.", "Another topic."]}\n```';
+  const { p, reqs } = await open(ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), { 'chat/completions': { body: sse([{ choices: [{ delta: { content: fenced.slice(0, 20) } }] }, { choices: [{ delta: { content: fenced.slice(20) }, finish_reason: 'stop' }] }]) } });
+  await p.fill('.tile textarea', 'One thesis. Another topic.');
+  await p.click('.tile .act >> nth=1');
+  await p.waitForFunction(() => document.querySelectorAll('.tile').length === 2, null, { timeout: 5000 }).catch(() => {});
+  ok('split with prompt JSON makes 2 tiles', await p.locator('.tile').count() === 2 && /JSON object/.test(reqs[0].body.messages[1].content), await p.textContent('#notice'));
+  await p.context().close(); }
+{ const { p, reqs } = await open(ai('claude', 'claude-haiku-5-5', { claude: 'sk-ant-FAKEc' }), { 'v1/messages': { body: sse([{ type: 'content_block_delta', delta: { type: 'text_delta', text: '{"tiles":["A","B","C"]}' } }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }]) } });
+  await p.fill('.tile textarea', 'A B C');
+  await p.click('.tile .act >> nth=1');
+  await p.waitForFunction(() => document.querySelectorAll('.tile').length === 3, null, { timeout: 5000 }).catch(() => {});
+  ok('claude split uses schema, 3 tiles, no fallback beta on haiku', await p.locator('.tile').count() === 3 && reqs[0].body.output_config?.format?.type === 'json_schema' && !reqs[0].headers['anthropic-beta']);
+  await p.context().close(); }
+
+// 7b claim check: three verdicts, source only when quoted from the context
+{ const reply = v => ({ 'chat/completions': { body: sse([{ choices: [{ delta: { content: '```json\n' + JSON.stringify(v) + '\n```' }, finish_reason: 'stop' }] }]) } });
+  const seedTiles = ctxText => ({ 'notki.writer.v1': { brief: '', tiles: [{ id: 'a', text: 'Tea has caffeine.', context: false, draft: '' }, ...(ctxText ? [{ id: 'c', text: ctxText, context: true, draft: '' }] : [])] } });
+  const CTX = 'Tea leaves contain caffeine.\nSource: https://example.org/tea-report.';
+  const runCheck = async (v, ctxText = CTX) => {
+    const o = await open({ ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), ...seedTiles(ctxText) }, reply(v));
+    await o.p.click('.tile[data-id="a"] .check-btn');
+    await o.p.waitForFunction(() => document.querySelector('.tile[data-id="a"]').dataset.check || !document.querySelector('#notice').hidden, null, { timeout: 5000 }).catch(() => {});
+    const s = await o.p.evaluate(() => { const t = document.querySelector('.tile[data-id="a"]'); const kids = [...t.querySelector('.tile-head').children].map(n => n.className.split(' ')[0]);
+      return { check: t.dataset.check, kids, mark: t.querySelector('.verdict')?.className || '', note: t.querySelector('.check-note')?.textContent || '', href: t.querySelector('.check-note a')?.href || '', notice: document.querySelector('#notice').textContent, h: t.offsetHeight }; });
+    return { ...o, s };
+  };
+  { const { p, s, reqs, errs } = await runCheck({ verdict: 'supported', reason: 'The context says so.', source: 'https://example.org/tea-report.' });
+    ok('check: supported shows a check mark right after the Check button', s.check === 'supported' && /is-supported/.test(s.mark) && s.kids.indexOf('verdict') === s.kids.indexOf('check-btn') + 1, JSON.stringify(s));
+    ok('check: source from the context is attached as a link', s.href === 'https://example.org/tea-report' && /Source/.test(s.note), JSON.stringify(s));
+    ok('check: request carries claim, context and its own system prompt', /<claim>\s*Tea has caffeine/.test(reqs[0].body.messages[1].content) && /<context>/.test(reqs[0].body.messages[1].content) && /verdict/.test(reqs[0].body.messages[1].content) && /check one claim/.test(reqs[0].body.messages[0].content));
+    ok('check: tile keeps its height, no page errors', s.h === 300 && errs.length === 0, s.h + errs.join());
+    await p.reload(); await p.waitForSelector('.tile');
+    ok('check: verdict survives a reload', await p.evaluate(() => document.querySelector('.tile[data-id="a"]').dataset.check) === 'supported');
+    await p.locator('.tile[data-id="a"] textarea').pressSequentially(' More.');
+    ok('check: editing the tile clears the verdict', await p.evaluate(() => { const t = document.querySelector('.tile[data-id="a"]'); return !t.dataset.check && !t.querySelector('.verdict, .check-note') && !JSON.parse(localStorage['notki.writer.v1']).tiles[0].check; }));
+    await p.context().close(); }
+  { const { p, s } = await runCheck({ verdict: 'supported', reason: 'Fine.', source: 'https://invented.example/paper' });
+    ok('check: a source that is not in the context is dropped', s.check === 'supported' && !s.href && /Fine\./.test(s.note), JSON.stringify(s)); await p.context().close(); }
+  { const { p, s } = await runCheck({ verdict: 'refuted', reason: 'The context says the opposite.', source: 'https://example.org/tea-report.' });
+    ok('check: refuted shows X, reason, no source', s.check === 'refuted' && /is-refuted/.test(s.mark) && !s.href && /opposite/.test(s.note), JSON.stringify(s)); await p.context().close(); }
+  { const { p, s } = await runCheck({ verdict: 'undecided', reason: 'Not covered.', source: '' });
+    ok('check: undecided shows ?', s.check === 'undecided' && /is-undecided/.test(s.mark), JSON.stringify(s)); await p.context().close(); }
+  { const { p, s } = await runCheck({ verdict: 'maybe' });
+    ok('check: unusable verdict is an error, no mark', !s.check && !s.mark && /usable verdict/.test(s.notice), JSON.stringify(s)); await p.context().close(); }
+  { const { p, s, reqs } = await runCheck({ verdict: 'supported', reason: '', source: '' }, '');
+    ok('check: without context nothing is sent', !s.check && reqs.length === 0 && /context tile/.test(s.notice), JSON.stringify(s)); await p.context().close(); }
+  { const o = await open({ ...ai('claude', 'claude-haiku-5-5', { claude: 'sk-ant-FAKEc' }), ...seedTiles(CTX) }, { 'v1/messages': { body: sse([{ type: 'content_block_delta', delta: { type: 'text_delta', text: '{"verdict":"supported","reason":"ok","source":""}' } }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }]) } });
+    await o.p.click('.tile[data-id="a"] .check-btn');
+    await o.p.waitForFunction(() => document.querySelector('.tile[data-id="a"]').dataset.check, null, { timeout: 5000 }).catch(() => {});
+    ok('check: claude gets the verdict schema; context tile cannot be checked', o.reqs[0]?.body.output_config?.format?.schema?.properties?.verdict && await o.p.evaluate(() => document.querySelector('.tile[data-id="c"] .check-btn').disabled));
+    await o.p.context().close(); }
+}
+
+// 8 load models: openrouter keyless; openai needs key
+{ const { p, reqs } = await open(ai('openrouter', 'openai/gpt-6-luna'), { 'openrouter.ai/api/v1/models': { type: 'application/json', body: JSON.stringify({ data: [{ id: 'zeta/z-1', architecture: { output_modalities: ['text'] } }, { id: 'alpha/img', architecture: { output_modalities: ['image'] } }, { id: 'alpha/a-1', architecture: { output_modalities: ['text'] } }] }) } });
+  await p.click('#open-settings'); await p.click('#load-models');
+  await p.waitForFunction(() => /models available/.test(document.querySelector('#models-status').textContent), null, { timeout: 5000 }).catch(() => {});
+  const opts = await p.locator('#model option').allTextContents();
+  ok('openrouter list loads without key, text models only', opts.includes('zeta/z-1') && opts.includes('alpha/a-1') && !opts.includes('alpha/img') && !reqs[0].headers.authorization, opts.join());
+  await p.selectOption('#model', 'zeta/z-1');
+  ok('loaded model selectable', (await p.evaluate(() => document.body.dataset.model)) === 'zeta/z-1');
+  await p.selectOption('#provider', 'openai'); const n = reqs.length; await p.click('#load-models');
+  ok('openai list asks for key first', /Add your OpenAI API key/.test(await p.textContent('#models-status')) && reqs.length === n);
+  await p.context().close(); }
+
+// 9 keyless model through the proxy
+{ const { p, reqs, data } = await open(ai('gemini', 'gemini-3.5-flash-lite', { gemini: 'AIzaFAKEstored' }), { [WORKER]: { type: 'application/json', body: JSON.stringify({ choices: [{ message: { content: 'Proxy text' }, finish_reason: 'stop' }] }) } });
+  const r = await generate(p);
+  ok('proxy model runs even with a stored key', r.draft === 'Proxy text' && reqs.length === 1 && reqs[0].url.includes(WORKER) && reqs[0].body.model === 'gemini-3.5-flash-lite' && reqs[0].body.messages[0].role === 'user' && !JSON.stringify(reqs[0]).includes('AIzaFAKEstored'), JSON.stringify(r));
+  await p.context().close(); }
+{ const { p, reqs, data } = await open(ai('gemini', 'gemini-3.5-flash-lite'), { [WORKER]: { status: 500, type: 'application/json', body: JSON.stringify({ error: `boom at https://${WORKER}/` }) } });
+  ok('no keys: has-key true for that model', (await data()).hasKey === 'true');
+  const r = await generate(p);
+  ok('proxy failure: generic text, no gate', r.notice === 'The model did not answer. Try again.' && !(await p.locator('#settings').evaluate(d => d.open)), r.notice);
+  await p.click('#open-settings');
+  ok('key box still visible', await p.isVisible('#api-key'));
+  const txt = (await p.evaluate(() => [document.querySelector('#settings').innerText, document.querySelector('#notice').innerText, document.querySelector('#open-settings').innerText + document.querySelector('#open-settings').title, [...document.querySelectorAll('#settings [placeholder],#settings [title]')].map(e => (e.placeholder || '') + (e.title || '')).join(' ')].join(' '))).toLowerCase();
+  ok('picker text has no giveaway', !/free|darmow|bez klucza|no key|workers\.dev/.test(txt), txt);
+  await p.screenshot({ path: process.argv[2] });
+  await p.context().close(); }
+
+// 10 original behaviour: add tile, undo, generate-all
+{ const { p, errs } = await open(ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), { 'chat/completions': { body: sse([{ choices: [{ delta: { content: '# Title\n\nBody' }, finish_reason: 'stop' }] }]) } });
+  await p.click('.add-tile'); ok('add tile still works', await p.locator('.tile').count() === 2);
+  await p.click('#undo'); ok('undo still works', await p.locator('.tile').count() === 1);
+  await p.fill('.tile textarea', 'notes'); await p.click('#generate-all');
+  await p.waitForFunction(() => document.querySelector('#output-text').textContent.includes('Body'), null, { timeout: 5000 }).catch(() => {});
+  ok('generate piece still works', (await p.textContent('#output-text')).includes('Body') && errs.length === 0, errs.join());
+  await p.context().close(); }
+
+// 11 fixed tile size + floating editor
+{ const { p, errs, reqs } = await open(ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), { 'chat/completions': { body: sse([{ choices: [{ delta: { content: 'Drafted part' }, finish_reason: 'stop' }] }]) } });
+  await p.setViewportSize({ width: 1440, height: 900 });
+  await p.waitForFunction(() => document.documentElement.classList.contains('app-ready'));
+  const h0 = await p.locator('.tile').first().evaluate(e => e.offsetHeight);
+  await p.fill('.tile textarea', Array(80).fill('A long line of notes.').join('\n'));
+  const h1 = await p.locator('.tile').first().evaluate(e => e.offsetHeight);
+  ok('tile keeps its size with long text', h0 === h1 && h0 === 300, `${h0} ${h1}`);
+  ok('tile text still editable in place and scrolls', await p.locator('.tile textarea').evaluate(e => e.scrollHeight > e.clientHeight && !e.readOnly));
+  const pos = await p.locator('.tile').first().evaluate(t => { const b = t.querySelector('.expand').getBoundingClientRect(), r = t.getBoundingClientRect(); return { right: r.right - b.right, top: b.top - r.top }; });
+  ok('maximise button in the top right corner', pos.right < 60 && pos.top < 20, JSON.stringify(pos));
+  await p.click('.tile .expand');
+  ok('editor opens as a floating window with the text', await p.locator('#editor').evaluate(d => d.open && d.matches(':modal')) && (await p.inputValue('#editor-text')).startsWith('A long line'));
+  const box = await p.locator('#editor').boundingBox();
+  ok('editor is large', box.width >= 880 && box.height >= 700, JSON.stringify(box));
+  await p.fill('#editor-text', 'Edited in the big window');
+  ok('typing in the editor updates the tile state', await p.evaluate(() => JSON.parse(localStorage.getItem('notki.writer.v1')).tiles[0].text) === 'Edited in the big window');
+  await p.click('#editor-generate');
+  await p.waitForFunction(() => document.querySelector('#editor-draft .draft p')?.textContent === 'Drafted part', null, { timeout: 5000 }).catch(() => {});
+  ok('generate from the editor shows the draft there', await p.locator('#editor-draft .draft p').textContent() === 'Drafted part' && reqs.length === 1);
+  await p.screenshot({ path: process.argv[2].replace('.png', '-editor.png') });
+  await p.click('#editor-draft .link-btn >> nth=0');
+  ok('"Use as text" updates the editor text', await p.inputValue('#editor-text') === 'Drafted part');
+  await p.keyboard.press('Escape');
+  // the dialog's close event (which re-renders the tiles) fires a task later
+  await p.waitForFunction(() => !document.querySelector('#editor').open && document.querySelector('.tile textarea').value === 'Drafted part', null, { timeout: 3000 }).catch(() => {});
+  ok('closing returns to the tile with the new text, same size', !(await p.locator('#editor').evaluate(d => d.open)) && await p.inputValue('.tile textarea') === 'Drafted part' && await p.locator('.tile').first().evaluate(e => e.offsetHeight) === 300);
+  await p.click('.tile .act >> nth=2'); await p.click('.tile .expand');
+  ok('context tile opens too, without Generate', await p.textContent('#editor-badge') === 'Context' && await p.isHidden('#editor-generate'));
+  await p.click('#editor .btn-primary');
+  ok('no page errors (editor)', errs.length === 0, errs.join());
+  // layout checks
+  await p.click('.add-tile'); await p.fill('.tile >> nth=1 >> textarea', 'Second tile');
+  await p.screenshot({ path: process.argv[2].replace('.png', '-1440.png'), fullPage: true });
+  for (const w of [1920, 1440, 1280, 1024, 800, 390]) {
+    await p.setViewportSize({ width: w, height: 900 });
+    const t = await p.evaluate(() => { const e = document.querySelector('.edu-app-title'); return { cut: e.scrollWidth > e.clientWidth, over: document.documentElement.scrollWidth - innerWidth }; });
+    ok(`width ${w}: title whole, bar fits`, !t.cut && t.over === 0, JSON.stringify(t));
+  }
+  for (const [w, want] of [[1920, 288], [390, 16]]) {
+    await p.setViewportSize({ width: w, height: 900 });
+    const m = await p.evaluate(() => ({ left: Math.round(document.querySelector('.field').getBoundingClientRect().left), over: document.documentElement.scrollWidth - innerWidth, sticky: 'sticky', btn: document.querySelector('#generate-all').closest('.edu-header') ? 1 : 0, head: getComputedStyle(document.querySelector('.edu-header')).position }));
+    ok(`width ${w}: left edge ${want}px, no horizontal scroll`, m.left === want && m.over === 0 && m.sticky === 'sticky' && m.head === 'static', JSON.stringify(m));
+    if (w === 390) await p.screenshot({ path: process.argv[2].replace('.png', '-390.png') });
+  }
+  const fonts = await p.evaluate(() => [getComputedStyle(document.querySelector('.edu-app-title')).fontFamily, getComputedStyle(document.querySelector('.field')).fontFamily, getComputedStyle(document.querySelector('.badge')).fontFamily].join('|'));
+  ok('three fonts', /Outfit/.test(fonts) && /IBM Plex Sans/.test(fonts) && /Roboto Mono/.test(fonts), fonts);
+  const colours = await p.evaluate(() => { const bad = new Set(); for (const e of document.querySelectorAll('body *')) { const cs = getComputedStyle(e); for (const v of [cs.color, cs.backgroundColor, cs.borderTopColor]) { const m = v.match(/[\d.]+/g); if (m && !(m[0] === m[1] && m[1] === m[2])) bad.add(v); } } return [...bad]; });
+  ok('every computed colour is a grey', colours.length === 0, colours.join(' '));
+  await p.context().close(); }
+
+// 12 humanizer-pl on Polish pieces
+{ const reply = 'Tytuł\n\nPowiedziała „dość" i wyszła — bez słowa. Kod `a - b` i https://x.pl/a-b zostają. To - jak widać - działa.';
+  const routes = { 'chat/completions': { body: sse([{ choices: [{ delta: { content: reply.slice(0, 30) } }] }, { choices: [{ delta: { content: reply.slice(30) }, finish_reason: 'stop' }] }]) } };
+  const run = async (text, brief = '', off = false) => {
+    const { p, reqs, errs } = await open(ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), routes);
+    if (off) { await p.click('#open-settings'); await p.uncheck('#humanize'); await p.click('#close-settings'); }
+    await p.fill('#brief', brief); await p.fill('.tile textarea', text); await p.click('#generate-all');
+    await p.waitForFunction(() => document.querySelector('#output-text').textContent.includes('działa') && !document.querySelector('#generate-all').textContent.includes('Stop'), null, { timeout: 5000 }).catch(() => {});
+    const r = { sys: reqs[0]?.body.messages[0].content || '', out: await p.textContent('#output-text'), flag: await p.getAttribute('#output', 'data-humanized'), note: await p.isVisible('#piece-note'), errs, p };
+    return r; };
+  const PL = 'Notatki o herbacie: zaparzyć ją w gorącej wodzie, żeby była mocna. Później dodać cytrynę i miód, jeśli ktoś lubi słodką.';
+  let r = await run(PL);
+  ok('polish tiles: skill sent in the system prompt', r.sys.includes('Humanizer PL') && r.sys.includes('Tryb osadzony') && r.sys.startsWith('You are a writing partner') && r.sys.length > 30000, String(r.sys.length));
+  ok('polish piece: punctuation fixed, code and link untouched', r.out === 'Tytuł\n\nPowiedziała „dość” i wyszła – bez słowa. Kod `a - b` i https://x.pl/a-b zostają. To – jak widać – działa.', r.out);
+  ok('polish piece: flagged and noted', r.flag === 'true' && r.note && r.errs.length === 0, r.flag + r.errs.join());
+  await r.p.reload(); await r.p.waitForSelector('.tile'); await r.p.click('#open-settings');
+  ok('setting is on by default', await r.p.isChecked('#humanize')); await r.p.context().close();
+  r = await run('Notes about tea: brew it in hot water so that it is strong. Later add lemon and honey.');
+  ok('english tiles: no skill, text untouched', !r.sys.includes('Humanizer PL') && r.out.includes('„dość"') && r.out.includes('—') && r.flag === 'false' && !r.note, r.out); await r.p.context().close();
+  r = await run(PL, 'A short piece in English');
+  ok('polish tiles but brief asks for English: no skill', !r.sys.includes('Humanizer PL') && r.flag === 'false'); await r.p.context().close();
+  r = await run('Notes about tea, brew it hot.', 'Krótki tekst po polsku');
+  ok('english tiles but brief asks for Polish: skill used', r.sys.includes('Humanizer PL') && r.flag === 'true'); await r.p.context().close();
+  r = await run(PL, '', true);
+  ok('switched off in settings: no skill', !r.sys.includes('Humanizer PL') && r.flag === 'false' && r.out.includes('—'));
+  await r.p.reload(); await r.p.waitForSelector('.tile'); await r.p.click('#open-settings');
+  ok('switch-off persists', !(await r.p.isChecked('#humanize'))); await r.p.context().close(); }
+{ const { p, reqs } = await open(ai('claude', 'claude-haiku-5-5', { claude: 'sk-ant-FAKEc' }), { 'v1/messages': { body: sse([{ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Szkic części — gotowy.' } }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }]) } });
+  const r = await generate(p, 'Notatki o herbacie: zaparzyć ją w gorącej wodzie, żeby była mocna.');
+  ok('single tile Generate is unchanged (no skill, no fix)', !reqs[0].body.system.includes('Humanizer PL') && r.draft === 'Szkic części — gotowy.', r.draft); await p.context().close(); }
+
+console.log(`\n${pass} passed, ${fail} failed`);
+await b.close();
+process.exit(fail ? 1 : 0);
