@@ -212,7 +212,8 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   w = await ws();
   ok('clear: save to disk downloads a file and clears', /^writer-.*\.json$/.test(dl.suggestedFilename()) && w.tiles.join() === '' && w.brief === '', dl.suggestedFilename());
   await p.click('#undo');
-  ok('clear: undo brings the tiles back', (await ws()).tiles.length === 2);
+  w = await ws();
+  ok('clear: undo brings the tiles and the brief back', w.tiles.length === 2 && w.brief === 'An essay on tea', JSON.stringify(w));
   await p.click('#clear'); await p.click('#clear-drop');
   ok('clear: without saving clears; no page errors', (await ws()).tiles.join() === '' && errs.length === 0, errs.join());
   await p.click('#clear'); await p.click('.saved-item .link-btn >> nth=1');

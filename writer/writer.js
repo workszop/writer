@@ -219,13 +219,24 @@ function saveAi() {
 const currentKey = () => (ai.keys[ai.provider] || '').trim();
 const hasKey = () => Boolean(currentKey()) || isFreeModel(ai.provider, ai.model);
 
-function save() { localStorage.setItem(STORE, JSON.stringify(state)); }
+// Pieces kept in this browser share the storage with the workspace, so it can fill up.
+let saveFailed = false;
+function save() {
+  try {
+    localStorage.setItem(STORE, JSON.stringify(state));
+    saveFailed = false;
+  } catch {
+    if (!saveFailed) notify('This browser could not store the workspace, so the latest changes will not survive a reload. Download the work, or delete pieces kept in this browser (Clear).');
+    saveFailed = true;
+  }
+}
 function newTile(text = '', context = false) {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   return { id, text, context, draft: '' };
 }
-function checkpoint() {
-  history.push(JSON.stringify(state.tiles));
+// whole: the workspace is about to be replaced, so the brief and the piece are kept with the tiles.
+function checkpoint(whole = false) {
+  history.push(JSON.stringify(whole ? { tiles: state.tiles, brief: state.brief, piece } : state.tiles));
   if (history.length > 50) history.shift();
   $('#undo').disabled = false;
 }
@@ -863,7 +874,18 @@ function renderAllButton() {
 $('#generate-all').onclick = generateAll;
 $('#undo').onclick = () => {
   const previous = history.pop();
-  if (previous) state.tiles = JSON.parse(previous);
+  if (previous) {
+    const was = JSON.parse(previous);
+    if (Array.isArray(was)) {
+      state.tiles = was;
+    } else { // the workspace was cleared or replaced: its brief and piece come back with the tiles
+      [...busy.keys()].forEach(cancel);
+      state.tiles = was.tiles;
+      state.brief = was.brief;
+      $('#brief').value = state.brief;
+      showPiece(was.piece);
+    }
+  }
   $('#undo').disabled = !history.length;
   render();
 };
@@ -1001,7 +1023,7 @@ $('#tile-settings').onclose = () => {
 $('#settings').onclose = () => notify('');
 
 // ---------- download / upload the whole state ----------
-// The file holds the brief, every tile (text, context flag, draft) and the generated piece.
+// The file holds the brief, every tile (text, context flag, draft, own instructions, check) and the piece.
 // The API keys and model choice stay out of it, so the file is safe to share.
 function download(name, text, type) {
   const link = el('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name });
@@ -1020,12 +1042,13 @@ function snapshot() {
 const saveToDisk = (data = snapshot()) => download(`writer-${data.savedAt.slice(0, 10)}.json`, JSON.stringify(data, null, 2), 'application/json');
 function restore(data) {
   [...busy.keys()].forEach(cancel);
-  checkpoint(); // Undo brings the previous tiles back
-  state.tiles = (Array.isArray(data.tiles) ? data.tiles : []).map(t => ({
+  checkpoint(true); // Undo brings the previous tiles, brief and piece back
+  state.tiles = (Array.isArray(data.tiles) ? data.tiles : []).filter(t => t && typeof t === 'object').map(t => ({
     ...newTile(String(t.text ?? ''), Boolean(t.context)),
     draft: String(t.draft ?? ''),
     ...(t.prompt ? { prompt: String(t.prompt) } : {}),
-    ...(VERDICTS[t.check?.verdict] ? { check: { verdict: t.check.verdict, reason: String(t.check.reason ?? ''), source: String(t.check.source ?? '') } } : {}),
+    // As in parseCheck: only a known verdict counts, and only a supported claim carries a source.
+    ...(Object.hasOwn(VERDICTS, t.check?.verdict) ? { check: { verdict: t.check.verdict, reason: String(t.check.reason ?? ''), source: t.check.verdict === 'supported' ? String(t.check.source ?? '') : '' } } : {}),
   }));
   if (!state.tiles.length) state.tiles = [newTile()];
   state.brief = String(data.brief ?? '');
@@ -1053,13 +1076,17 @@ $('#state-file').onchange = async e => {
 // ---------- clear the workspace, pieces kept in this browser ----------
 const LS_SAVED = 'writer.saved.v1'; // [{ name, ...snapshot }], newest first
 function savedPieces() {
-  try { const list = JSON.parse(localStorage.getItem(LS_SAVED)); return Array.isArray(list) ? list : []; } catch { return []; }
+  try {
+    const list = JSON.parse(localStorage.getItem(LS_SAVED));
+    return Array.isArray(list) ? list.filter(item => item && typeof item === 'object') : [];
+  } catch { return []; }
 }
 function storeSaved(list) { localStorage.setItem(LS_SAVED, JSON.stringify(list)); }
-const hasWork = () => Boolean(state.brief.trim() || piece.trim() || state.tiles.some(t => t.text.trim() || t.draft.trim()));
+const hasWork = () => Boolean(state.brief.trim() || piece.trim() || state.tiles.some(t => t.text.trim() || t.draft.trim() || (t.prompt || '').trim()));
 function pieceName(data) {
-  const first = [data.piece, data.brief, ...data.tiles.map(t => t.text)].map(t => String(t || '').trim()).find(Boolean) || 'Untitled';
-  const line = first.split('\n')[0].replace(/^#+\s*/, '');
+  const first = [data.piece, data.brief, ...data.tiles.map(t => t.text)].map(t => String(t || '').trim()).find(Boolean) || '';
+  // The first line that still says something once a Markdown heading mark is taken off.
+  const line = first.split('\n').map(l => l.replace(/^#+\s*/, '').trim()).find(Boolean) || 'Untitled';
   return line.length > 60 ? line.slice(0, 57) + '…' : line;
 }
 function clearWorkspace() {
@@ -1069,13 +1096,21 @@ function clearWorkspace() {
 function renderSaved() {
   const list = savedPieces();
   $('#saved-wrap').hidden = !list.length;
-  $('#saved-list').replaceChildren(...list.map((item, i) => {
+  $('#saved-list').replaceChildren(...list.map(item => {
+    const name = String(item.name || 'Untitled');
     const row = el('li', { className: 'saved-item' });
     const open = el('button', { type: 'button', className: 'link-btn', textContent: 'Open' });
-    open.onclick = () => { restore(item); $('#clear-dialog').close(); notify(`Opened "${item.name}".`, true); };
+    open.onclick = () => { restore(item); $('#clear-dialog').close(); notify(`Opened "${name}".`, true); };
     const remove = el('button', { type: 'button', className: 'link-btn', textContent: 'Delete' });
-    remove.onclick = () => { storeSaved(savedPieces().filter((_, j) => j !== i)); renderSaved(); };
-    row.append(el('span', { className: 'saved-name', textContent: item.name, title: item.name }),
+    // The list is read again and matched by content: another tab may have added or removed pieces since.
+    const same = JSON.stringify(item);
+    remove.onclick = () => {
+      const now = savedPieces();
+      const at = now.findIndex(other => JSON.stringify(other) === same);
+      if (at >= 0) { now.splice(at, 1); storeSaved(now); }
+      renderSaved();
+    };
+    row.append(el('span', { className: 'saved-name', textContent: name, title: name }),
       el('span', { className: 'saved-date', textContent: String(item.savedAt || '').slice(0, 10) }), open, remove);
     return row;
   }));
