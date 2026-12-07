@@ -258,9 +258,9 @@ function el(tag, props = {}, html = '') {
   return node;
 }
 
-// A verdict holds only for the context tiles it was checked against: their text and instructions.
+// A verdict holds only for what it was checked against: the brief and the context tiles' text and instructions.
 function contextMark() {
-  const text = state.tiles.filter(t => t.context && t.text.trim()).map(t => t.text.trim() + tilePrompt(t)).join('\u0001');
+  const text = [state.brief.trim(), ...state.tiles.filter(t => t.context && t.text.trim()).map(t => t.text.trim() + tilePrompt(t))].join('\u0001');
   let hash = 5381;
   for (let i = 0; i < text.length; i++) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0;
   return hash.toString(36);
@@ -956,7 +956,7 @@ $('#undo').onclick = () => {
   render();
 };
 $('#brief').value = state.brief;
-$('#brief').oninput = e => { state.brief = e.target.value; save(); };
+$('#brief').oninput = e => { state.brief = e.target.value; dropStaleChecks().forEach(unmark); save(); };
 
 // ---------- settings: provider, model, key ----------
 // Every change applies at once; there is nothing to save or cancel.

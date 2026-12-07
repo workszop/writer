@@ -181,9 +181,13 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   { const { p, errs } = await fresh();
     let m = await marks(p);
     ok('stale check: verdicts from before stay until the context changes', m.dom === 'supported!,undecided!,,' && m.stored === 2, JSON.stringify(m));
-    await p.locator('.tile[data-id="d"] textarea').pressSequentially(' More.'); await p.fill('#brief', 'An essay');
+    await p.locator('.tile[data-id="d"] textarea').pressSequentially(' More.');
     m = await marks(p);
-    ok('stale check: editing another story tile or the brief keeps them', m.dom === 'supported!,undecided!,,' && m.stored === 2, JSON.stringify(m));
+    ok('stale check: editing another story tile keeps them', m.dom === 'supported!,undecided!,,' && m.stored === 2, JSON.stringify(m));
+    await p.fill('#brief', 'An essay'); await p.fill('#brief', '');
+    m = await marks(p);
+    ok('stale check: changing the brief clears every mark', m.dom === ',,,' && m.stored === 0, JSON.stringify(m));
+    await p.evaluate(tiles => localStorage.setItem('notki.writer.v1', JSON.stringify({ brief: '', tiles })), mk());
     await p.reload(); await p.waitForSelector('.tile');
     await p.locator('.tile[data-id="c"] textarea').pressSequentially(' Much of it.');
     m = await marks(p);
