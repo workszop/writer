@@ -301,6 +301,7 @@ dialog label.check {
 .clear-options { display: flex; flex-direction: column; gap: 10px; }
 .clear-options .btn { justify-content: center; }
 #saved-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 220px; overflow-y: auto; border: 1px solid var(--line-2); border-radius: var(--r-md); }
+#replace-text { margin-top: 12px; }
 #open-warn { margin-top: 12px; }
 #open-warn .flex { gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .saved-item { display: flex; align-items: baseline; gap: 14px; padding: 10px 14px; }

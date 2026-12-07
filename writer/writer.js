@@ -1069,8 +1069,17 @@ $('#state-file').onchange = async e => {
   } catch {
     return notify(`"${file.name}" is not a Writer state file.`);
   }
-  restore(data);
-  notify(`Loaded ${state.tiles.length} tile${state.tiles.length === 1 ? '' : 's'} from "${file.name}".`, true);
+  const load = () => {
+    restore(data);
+    notify(`Loaded ${state.tiles.length} tile${state.tiles.length === 1 ? '' : 's'} from "${file.name}".`, true);
+  };
+  // As with Open in the Clear dialog: unsaved work is named first and the user decides.
+  if (!hasUnsavedWork()) return load();
+  const dialog = $('#replace-dialog');
+  $('#replace-text').textContent = `Uploading "${file.name}" will replace the current work, which has not been saved. Save it with Download or Clear first, or replace it.`;
+  dialog.returnValue = ''; // Escape leaves it empty, so only the replace button loads the file
+  dialog.onclose = () => { if (dialog.returnValue === 'replace') load(); };
+  dialog.showModal();
 };
 
 // ---------- clear the workspace, pieces kept in this browser ----------
