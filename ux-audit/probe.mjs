@@ -170,6 +170,42 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
     await o.p.context().close(); }
 }
 
+// 7b2 a verdict is dropped when the context it was checked against changes
+{ const mk = () => [
+    { id: 'a', text: 'Tea has caffeine.', context: false, draft: '', check: { verdict: 'supported', reason: 'Stated.', source: '' } },
+    { id: 'b', text: 'Tea is hot.', context: false, draft: '', check: { verdict: 'undecided', reason: 'Not covered.', source: '' } },
+    { id: 'c', text: 'Tea leaves contain caffeine.', context: true, draft: '' },
+    { id: 'd', text: 'Unrelated note.', context: false, draft: '' }];
+  const marks = p => p.evaluate(() => ({ dom: [...document.querySelectorAll('.tile')].map(t => t.dataset.check + (t.querySelector('.verdict, .check-note') ? '!' : '')).join(), stored: JSON.parse(localStorage['notki.writer.v1']).tiles.filter(t => t.check).length }));
+  const fresh = async () => { const o = await open({ 'notki.writer.v1': { brief: '', tiles: mk() } }); return o; };
+  { const { p, errs } = await fresh();
+    let m = await marks(p);
+    ok('stale check: verdicts from before stay until the context changes', m.dom === 'supported!,undecided!,,' && m.stored === 2, JSON.stringify(m));
+    await p.locator('.tile[data-id="d"] textarea').pressSequentially(' More.'); await p.fill('#brief', 'An essay');
+    m = await marks(p);
+    ok('stale check: editing another story tile or the brief keeps them', m.dom === 'supported!,undecided!,,' && m.stored === 2, JSON.stringify(m));
+    await p.reload(); await p.waitForSelector('.tile');
+    await p.locator('.tile[data-id="c"] textarea').pressSequentially(' Much of it.');
+    m = await marks(p);
+    ok('stale check: typing in a context tile clears every mark at once', m.dom === ',,,' && m.stored === 0 && errs.length === 0, JSON.stringify(m) + errs.join());
+    await p.context().close(); }
+  { const { p } = await fresh();
+    await p.click('.tile[data-id="c"] .expand'); await p.locator('#editor-text').pressSequentially(' Edited.'); await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.querySelector('#editor').open && !document.querySelector('.verdict'), null, { timeout: 3000 }).catch(() => {});
+    const m = await marks(p); ok('stale check: editing a context tile in the large window clears them', m.dom === ',,,' && m.stored === 0, JSON.stringify(m)); await p.context().close(); }
+  { const { p } = await fresh();
+    await p.click('.tile[data-id="d"] .act >> nth=2');
+    let m = await marks(p); ok('stale check: a tile turned into context clears them', m.dom === ',,,,'.slice(0, 3) && m.stored === 0, JSON.stringify(m));
+    await p.context().close(); }
+  { const { p } = await fresh();
+    await p.click('.tile[data-id="c"] .icon-btn >> nth=1');
+    const m = await marks(p); ok('stale check: deleting a context tile clears them', m.stored === 0 && !m.dom.includes('!'), JSON.stringify(m)); await p.context().close(); }
+  { const { p } = await fresh();
+    await p.click('.tile[data-id="c"] .tile-prefs'); await p.fill('#tile-prompt', 'Trust this.'); await p.click('#tile-settings .btn-primary');
+    await p.waitForFunction(() => !document.querySelector('.verdict'), null, { timeout: 3000 }).catch(() => {});
+    const m = await marks(p); ok('stale check: changing a context tile\'s instructions clears them', m.stored === 0 && !m.dom.includes('!'), JSON.stringify(m)); await p.context().close(); }
+}
+
 // 7c number in the tile head, per-tile settings with own instructions
 { const tiles = [{ id: 'a', text: 'First.', context: false, draft: '' }, { id: 'b', text: 'Second.', context: false, draft: '' }];
   const { p, reqs, errs } = await open({ ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), 'notki.writer.v1': { brief: '', tiles } }, { 'chat/completions': { body: sse([{ choices: [{ delta: { content: 'Done' }, finish_reason: 'stop' }] }]) } });

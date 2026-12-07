@@ -258,8 +258,34 @@ function el(tag, props = {}, html = '') {
   return node;
 }
 
+// A verdict holds only for the context tiles it was checked against: their text and instructions.
+function contextMark() {
+  const text = state.tiles.filter(t => t.context && t.text.trim()).map(t => t.text.trim() + tilePrompt(t)).join('\u0001');
+  let hash = 5381;
+  for (let i = 0; i < text.length; i++) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0;
+  return hash.toString(36);
+}
+// Drops the verdicts made against a different context and returns the tiles that lost one.
+function dropStaleChecks() {
+  const mark = contextMark();
+  return state.tiles.filter(tile => {
+    if (!tile.check) return false;
+    if (tile.check.context === undefined) { tile.check.context = mark; return false; } // saved before marks existed
+    if (tile.check.context === mark) return false;
+    delete tile.check;
+    return true;
+  });
+}
+function unmark(tile) {
+  const node = $(`.tile[data-id="${tile.id}"]`);
+  if (!node) return;
+  node.dataset.check = '';
+  node.querySelectorAll('.verdict, .check-note').forEach(n => n.remove());
+}
+
 function render() {
   const root = $('#tiles');
+  dropStaleChecks();
   root.replaceChildren(...state.tiles.map(renderTile), addButton());
   root.querySelector('.num-input')?.select();
   renderEditor();
@@ -297,11 +323,8 @@ function renderTile(tile) {
   });
   area.oninput = () => {
     tile.text = area.value;
-    if (tile.check) { // the verdict was for the old wording
-      delete tile.check;
-      node.dataset.check = '';
-      node.querySelectorAll('.verdict, .check-note').forEach(n => n.remove());
-    }
+    if (tile.check) { delete tile.check; unmark(tile); } // the verdict was for the old wording
+    if (tile.context) dropStaleChecks().forEach(unmark); // and the others were for the old context
     save();
   };
   node.append(head);
@@ -854,6 +877,7 @@ function checkTile(tile) {
   return run(checkId(tile), async signal => {
     delete tile.check;
     render();
+    const mark = contextMark(); // if the context changes while the model answers, the verdict is dropped
     const prompt = `${context}
 
 Check this claim against the brief and context above:
@@ -862,7 +886,7 @@ Check this claim against the brief and context above:
 ${claim}
 </claim>`;
     const raw = await callModel({ prompt, maxTokens: 8000, signal, json: CHECK_JSON, system: CHECK_SYSTEM });
-    if (tile.text.trim() === claim) tile.check = parseCheck(raw, context);
+    if (tile.text.trim() === claim) tile.check = { ...parseCheck(raw, context), context: mark };
   });
 }
 
@@ -1046,6 +1070,7 @@ $('#editor-text').oninput = e => {
   if (!tile) return;
   tile.text = e.target.value;
   if (tile.check) { delete tile.check; $('#editor-draft .check-note')?.remove(); } // the grid redraws when the editor closes
+  if (tile.context) dropStaleChecks();
   save();
 };
 $('#editor-generate').onclick = () => {
@@ -1090,7 +1115,7 @@ function restore(data) {
     draft: String(t.draft ?? ''),
     ...(t.prompt ? { prompt: String(t.prompt) } : {}),
     // As in parseCheck: only a known verdict counts, and only a supported claim carries a source.
-    ...(Object.hasOwn(VERDICTS, t.check?.verdict) ? { check: { verdict: t.check.verdict, reason: String(t.check.reason ?? ''), source: t.check.verdict === 'supported' ? String(t.check.source ?? '') : '' } } : {}),
+    ...(Object.hasOwn(VERDICTS, t.check?.verdict) ? { check: { verdict: t.check.verdict, reason: String(t.check.reason ?? ''), source: t.check.verdict === 'supported' ? String(t.check.source ?? '') : '', ...(typeof t.check.context === 'string' ? { context: t.check.context } : {}) } } : {}),
   }));
   if (!state.tiles.length) state.tiles = [newTile()];
   state.brief = String(data.brief ?? '');
