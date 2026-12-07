@@ -270,6 +270,7 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   ok('open: work that is already kept opens without a warning', !w.open && w.brief === 'An essay on tea', JSON.stringify(w));
   await p.click('#clear'); await p.click('#clear-drop');
   ok('clear: without saving clears; no page errors', (await ws()).tiles.join() === '' && errs.length === 0, errs.join());
+  ok('clear: no piece is stored after clearing', await p.evaluate(() => !JSON.parse(localStorage['notki.writer.v1']).piece && document.querySelector('#output').hidden));
   await p.click('#clear'); await p.click('.saved-item .link-btn >> nth=1');
   ok('clear: a kept piece can be deleted', await p.evaluate(() => document.querySelector('#saved-wrap').hidden && JSON.parse(localStorage['writer.saved.v1']).length === 0));
   await p.context().close(); }
@@ -292,6 +293,19 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   await p.waitForFunction(() => document.querySelector('#output').dataset.editable === 'true' && document.querySelector('#output-text').textContent === 'New text', null, { timeout: 5000 }).catch(() => {});
   const all = reqs[before]?.body.messages[1].content || '';
   ok('piece prompt: new rules, checks included; no page errors', /Write the complete article\./.test(all) && /the notes win/.test(all) && /first line is the title as plain text/.test(all) && (all.match(/<check /g) || []).length === 2 && errs.length === 0, all.slice(-500) + errs.join());
+  await p.context().close(); }
+
+// 7f user manual: linked from the model settings, loads clean
+{ const { p, errs } = await open();
+  await p.click('#open-settings');
+  const link = await p.evaluate(() => { const a = document.querySelector('#settings #manual-link'); return { href: a.getAttribute('href'), target: a.target, shown: a.offsetWidth > 0 }; });
+  ok('manual: link in the model settings', link.href === 'manual.html' && link.target === '_blank' && link.shown, JSON.stringify(link));
+  await p.goto(URL.replace('index.html', 'manual.html'));
+  const m = await p.evaluate(() => ({ h1: document.querySelector('h1').textContent, sections: document.querySelectorAll('main section[id]').length, deadToc: [...document.querySelectorAll('.toc a')].filter(a => !document.querySelector(a.getAttribute('href'))).length, back: document.querySelector('.edu-header a.btn').getAttribute('href'), dash: document.body.innerText.includes('—'), text: document.body.innerText }));
+  ok('manual: page has its sections, working contents links, a way back', m.h1 === 'Writer manual' && m.sections === 11 && m.deadToc === 0 && m.back === 'index.html' && !m.dash && errs.length === 0, JSON.stringify({ ...m, text: '' }));
+  ok('manual: says nothing about a keyless model', !/free|no key needed|without a key|workers\.dev/i.test(m.text));
+  for (const w of [390, 1440]) { await p.setViewportSize({ width: w, height: 900 }); ok(`manual: no sideways scroll at ${w}`, await p.evaluate(() => document.documentElement.scrollWidth - innerWidth) === 0); }
+  await p.screenshot({ path: process.argv[2].replace('.png', '-manual.png'), fullPage: false });
   await p.context().close(); }
 
 // 8 load models: openrouter keyless; openai needs key
@@ -337,6 +351,9 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   ok('piece: editable in place, and the edited text becomes a new tile', await p.locator('.tile').count() === tilesBefore + 1 && made.includes('Body') && made.endsWith('EDITED'), made);
   await p.click('#undo');
   ok('piece: undo removes the made tile', await p.locator('.tile').count() === tilesBefore);
+  const edited = await p.evaluate(() => document.querySelector('#output-text').innerText);
+  await p.reload(); await p.waitForSelector('.tile');
+  ok('piece: kept across a reload with its edits, still editable', await p.evaluate(() => !document.querySelector('#output').hidden && document.querySelector('#output').dataset.editable === 'true' && document.querySelector('#output-text').innerText) === edited && edited.endsWith('EDITED'), edited);
   await p.context().close(); }
 
 // 11 fixed tile size + floating editor
@@ -405,7 +422,8 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   ok('polish tiles: skill sent in the system prompt', r.sys.includes('Humanizer PL') && r.sys.includes('Tryb osadzony') && r.sys.startsWith('You are working inside Writer') && r.sys.length > 30000, String(r.sys.length));
   ok('polish piece: punctuation fixed, code and link untouched', r.out === 'Tytuł\n\nPowiedziała „dość” i wyszła – bez słowa. Kod `a - b` i https://x.pl/a-b zostają. To – jak widać – działa.', r.out);
   ok('polish piece: flagged and noted', r.flag === 'true' && r.note && r.errs.length === 0, r.flag + r.errs.join());
-  await r.p.reload(); await r.p.waitForSelector('.tile'); await r.p.click('#open-settings');
+  await r.p.reload(); await r.p.waitForSelector('.tile');
+  ok('polish piece: flag and note survive a reload', await r.p.getAttribute('#output', 'data-humanized') === 'true' && await r.p.isVisible('#piece-note') && (await r.p.textContent('#output-text')).includes('działa')); await r.p.click('#open-settings');
   ok('setting is on by default', await r.p.isChecked('#humanize')); await r.p.context().close();
   r = await run('Notes about tea: brew it in hot water so that it is strong. Later add lemon and honey.');
   ok('english tiles: no skill, text untouched', !r.sys.includes('Humanizer PL') && r.out.includes('„dość"') && r.out.includes('—') && r.flag === 'false' && !r.note, r.out); await r.p.context().close();

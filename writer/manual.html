@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=202612070724">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=202612070724">
+<link rel="icon" type="image/png" sizes="16x16" href="favicon-16.png?v=202612070724">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=202612070724">
+<meta name="theme-color" content="#D9D9D9">
+<title>Writer manual</title>
+<meta name="description" content="How to use Writer: tiles, context, generating text, checking claims, saving your work and choosing a model.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=Roboto+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="colors_and_type.css">
+<link rel="stylesheet" href="writer.css">
+<style>
+  /* ─── Manual page: reading layout on top of the app's styles ─── */
+  .manual a { color: var(--ink); text-underline-offset: 3px; }
+  .manual a.btn { text-decoration: none; }
+  .manual a.btn-primary { color: var(--on-primary); }
+  .manual .lead { font-size: 1.15rem; color: var(--ink-2); }
+  .manual .toc { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; list-style: none; }
+  .manual .toc a {
+    display: block; padding: 6px 14px; border: 1px solid var(--line-strong); border-radius: var(--r-pill);
+    font-family: var(--font-mono); font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: .08em; text-decoration: none;
+  }
+  .manual .toc a:hover { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .manual .band > p, .manual .band > ol, .manual .band > ul { max-width: 46rem; }
+  .manual .band > p + p, .manual .band > p + ol, .manual .band > p + ul, .manual .band > ol + p, .manual .band > ul + p { margin-top: 12px; }
+  .manual .band ol, .manual .band ul { padding-left: 1.4em; }
+  .manual .band li + li { margin-top: 6px; }
+  .manual h3 { font-size: 19px; margin: 28px 0 10px; }
+  .manual .name { font-weight: 600; white-space: nowrap; }
+  .manual .card { margin-top: 18px; background: var(--surface); border: 1px solid var(--line-2); border-radius: var(--r-lg); box-shadow: var(--shadow-sm); overflow-x: auto; }
+  .manual .card + p, .manual .callout + p { margin-top: 18px; }
+  .manual table { width: 100%; border-collapse: collapse; font-size: var(--body-sm); }
+  .manual th {
+    text-align: left; padding: 10px 16px; background: var(--paper-3);
+    font-family: var(--font-mono); font-size: 11px; font-weight: 500; text-transform: uppercase; letter-spacing: .1em; color: var(--ink);
+  }
+  .manual td { padding: 11px 16px; vertical-align: top; border-top: 1px solid var(--line); }
+  .manual td:first-child { font-weight: 600; color: var(--ink); white-space: nowrap; }
+  .manual tbody tr:nth-child(even) td { background: var(--paper-2); }
+  .manual .mark { display: inline-flex; vertical-align: -4px; margin-right: 8px; }
+  .manual .callout { max-width: 46rem; margin-top: 18px; padding: 14px 18px; border-radius: var(--r-md); background: var(--ink); color: var(--paper); font-size: var(--body-sm); }
+  .manual .callout strong { color: var(--paper); }
+  .manual footer { padding: 28px var(--gutter) 40px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: var(--body-sm); }
+  @media (max-width: 768px) { .manual td:first-child { white-space: normal; } }
+</style>
+</head>
+<body class="edu manual">
+
+<header class="edu-header"><div class="edu-header-inner">
+  <img class="edu-logo" alt="" src="edulab-mark-ink.png">
+  <span class="edu-wordmark">edulab</span>
+  <h1 class="edu-app-title">Writer manual</h1>
+  <a class="btn btn-primary" href="index.html">Open Writer</a>
+</div></header>
+
+<main>
+  <section class="page-head">
+    <p class="lead">Writer builds an article out of tiles. You put one thought on each tile, arrange the tiles in the order of the story, and let an AI model draft single parts or the whole piece from them. This page explains every control.</p>
+    <ul class="toc" aria-label="Contents">
+      <li><a href="#start">Quick start</a></li>
+      <li><a href="#bar">Top bar</a></li>
+      <li><a href="#tiles">Tiles</a></li>
+      <li><a href="#context">Brief and context</a></li>
+      <li><a href="#generate">Generating</a></li>
+      <li><a href="#check">Checking claims</a></li>
+      <li><a href="#piece">The piece</a></li>
+      <li><a href="#saving">Saving</a></li>
+      <li><a href="#model">Model and key</a></li>
+      <li><a href="#polish">Polish text</a></li>
+      <li><a href="#trouble">Messages</a></li>
+    </ul>
+  </section>
+
+  <section class="band band-stone" id="start">
+    <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg></span><h2>Quick start</h2><span class="rule"></span></div>
+    <ol>
+      <li>Open the settings with the gear button in the top bar, choose a provider and a model, and paste your API key.</li>
+      <li>In <span class="name">What are you writing?</span> describe the piece in one line: what it is, for whom, how long, in what tone.</li>
+      <li>Write one thought per tile. Use <span class="name">Add tile</span> for more, or paste a long text into one tile and press <span class="name">Split</span>.</li>
+      <li>Put background material (facts, sources, notes on the audience) on its own tile and press <span class="name">Context</span> on it.</li>
+      <li>Drag the tiles into the order of the story.</li>
+      <li>Press <span class="name">Generate</span> on a tile to draft that part, or <span class="name">Generate piece</span> in the top bar to write the whole article.</li>
+      <li>Edit the piece on the page, then use <span class="name">Copy</span> or <span class="name">Download .md</span>.</li>
+    </ol>
+  </section>
+
+  <section class="band" id="bar">
+    <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/></svg></span><h2>Top bar</h2><span class="rule"></span></div>
+    <p>On a narrow window the buttons show only their icons, and Undo is hidden.</p>
+    <div class="card"><table>
+      <thead><tr><th>Button</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>Gear, with the model name</td><td>Opens the model settings: provider, model, API key and the switch for Polish text.</td></tr>
+        <tr><td>Undo</td><td>Takes back the last change to the tiles: deleting, moving, splitting, using a draft, changing tile settings. It also brings back a workspace you cleared or replaced. Up to 50 steps, until you reload the page. Typing inside a tile is not an undo step.</td></tr>
+        <tr><td>Download</td><td>Saves the brief, all tiles and the piece as one file on your disk.</td></tr>
+        <tr><td>Upload</td><td>Opens such a file. It replaces what is on the screen.</td></tr>
+        <tr><td>Clear</td><td>Empties the workspace for a different piece, after asking whether to save the current one. See <a href="#saving">Saving</a>.</td></tr>
+        <tr><td>Generate piece</td><td>Writes the whole article from the tiles. While it works the button reads Stop.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="band band-stone" id="tiles">
+    <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg></span><h2>Tiles</h2><span class="rule"></span></div>
+    <p>A tile holds one part of the article. What you type can be a few keywords or finished paragraphs. Tiles keep a fixed size: longer text scrolls inside the tile or opens in a large window.</p>
+
+    <h3>Top of a tile</h3>
+    <div class="card"><table>
+      <thead><tr><th>Control</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>Six dots</td><td>Drag the tile by them to a new place.</td></tr>
+        <tr><td>Part 1, Part 2…</td><td>Shows where the tile sits in the story. Click it, type a number and press Enter to move the tile there. Escape cancels. A context tile shows Context instead and has no number.</td></tr>
+        <tr><td>Check</td><td>Checks the tile's claim against your brief and context tiles. The result appears as a mark next to the button. See <a href="#check">Checking claims</a>.</td></tr>
+        <tr><td>Arrows</td><td>Opens the tile in a large window for comfortable editing. It has its own Generate button and shows the draft. Close it with Done or Escape.</td></tr>
+        <tr><td>X</td><td>Deletes the tile. Undo brings it back.</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Bottom of a tile</h3>
+    <div class="card"><table>
+      <thead><tr><th>Button</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>Generate</td><td>Drafts this part from the tile's text. Not available on context tiles.</td></tr>
+        <tr><td>Split</td><td>Cuts a long text into several tiles, one per thesis or topic, keeping your wording. A text with a single topic is left as it is.</td></tr>
+        <tr><td>Context</td><td>Turns the tile into background material, or back into a part of the story. The button is filled while the tile is context.</td></tr>
+        <tr><td>Settings</td><td>Opens the tile's own instructions for the model, for example "Keep it to three sentences" or "Write this part as a list". They apply to this tile only and win over the brief where the two disagree. The button is filled when a tile has instructions.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="band" id="context">
+    <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg></span><h2>Brief and context</h2><span class="rule"></span></div>
+    <p>The model sees three kinds of material every time it writes:</p>
+    <ul>
+      <li><strong>The brief</strong>, the line under the top bar. It applies to the whole piece. Name the length here if you care about it ("900 words"), and the language if it differs from the language of your tiles.</li>
+      <li><strong>Context tiles.</strong> The model uses them as knowledge but does not write passages from them. Put facts, figures, quotes with their sources, and notes on audience and tone here.</li>
+      <li><strong>Story tiles</strong>, in the order they appear on the screen.</li>
+    </ul>
+    <p>The model is told to stay with your material: every fact, number and quote should come from your tiles, and a source is named only if a context tile names it. When a tile holds little, expect a short text.</p>
+  </section>
+
+  <section class="band band-stone" id="generate">
+    <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg></span><h2>Generating</h2><span class="rule"></span></div>
+
+    <h3>One tile</h3>
+    <p><span class="name">Generate</span> on a tile writes that part only. The model reads all the other tiles too, so the part fits its place: the first part opens the article, a middle part neither introduces the topic again nor sums up, the last part closes.</p>
+    <p>The result appears in the tile as a draft, below your text. Your text is not changed until you decide:</p>
+    <ul>
+      <li><span class="name">Use as text</span> replaces the tile's text with the draft.</li>
+      <li><span class="name">Discard</span> removes the draft.</li>
+      <li>Pressing <span class="name">Generate</span> again asks for a clearly different version.</li>
+    </ul>
+    <p>Length: if the brief gives a length for the whole piece, each part gets its share. Otherwise a part comes out at one to three paragraphs. To change one part, write the wish into its Settings.</p>
+
+    <h3>The whole piece</h3>
+    <p><span class="name">Generate piece</span> writes the article from all story tiles that have text, in their order. It adds no theses or sections of its own. Where a tile has a draft, the piece keeps that draft's content and wording and only joins it to its neighbours. If you changed the tile's text after drafting, the text wins.</p>
+    <p>The first line of the result is the title.</p>
+    <div class="callout"><strong>Generating again replaces the piece</strong>, including any edits you made in it. Keep a version first with Make a tile, Copy or Download .md.</div>
+  </section>
+
+  <section class="band" id="check">
+    <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span><h2>Checking claims</h2><span class="rule"></span></div>
+    <p><span class="name">Check</span> asks the model whether the tile's claim holds up against your brief and context tiles. It judges from that material only, not from what the model happens to know, so it needs at least a brief or one context tile.</p>
+    <div class="card"><table>
+      <thead><tr><th>Mark</th><th>Meaning</th><th>Line under the tile's top bar</th></tr></thead>
+      <tbody>
+        <tr><td><span class="verdict is-supported mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>Check mark</td><td>The context supports the claim.</td><td>The source, if the context names one. A web address is a link. Without a source, the reason.</td></tr>
+        <tr><td><span class="verdict is-refuted mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>X</td><td>The context contradicts the claim.</td><td>The reason, in one sentence.</td></tr>
+        <tr><td><span class="verdict is-undecided mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg></span>Question mark</td><td>The context does not settle it.</td><td>The reason, in one sentence.</td></tr>
+      </tbody>
+    </table></div>
+    <p>A source is shown only when it stands in your context word for word, so the model cannot make one up.</p>
+    <h3>How the marks affect the writing</h3>
+    <ul>
+      <li>A supported claim with a source: the model is asked to cite that source in the text.</li>
+      <li>A contradicted or unsettled claim stays in the text, but as your view rather than as an established fact.</li>
+    </ul>
+    <h3>When a mark disappears</h3>
+    <p>A mark belongs to the exact wording it was checked against. It is removed when you edit that tile. All marks are removed when you change the brief or any context tile, including its instructions, or add, delete or switch a context tile. Press Check again afterwards.</p>
+  </section>
+
+  <section class="band band-stone" id="piece">
+    <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg></span><h2>The piece</h2><span class="rule"></span></div>
+    <p>The finished article appears under the tiles. Click into it and edit it like any text. The buttons use your edited version.</p>
+    <div class="card"><table>
+      <thead><tr><th>Button</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>Make a tile</td><td>Adds the piece as a new story tile at the end, so you can rework it, split it or build the next version on it.</td></tr>
+        <tr><td>Copy</td><td>Copies the piece to the clipboard.</td></tr>
+        <tr><td>Download .md</td><td>Saves the piece as a Markdown text file.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="band" id="saving">
+    <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg></span><h2>Saving</h2><span class="rule"></span></div>
+    <p>The brief, the tiles with their drafts, instructions and check marks, and the piece with your edits are saved in this browser as you work. They are there again when you come back on the same computer and browser. Nothing is stored on a server.</p>
+    <h3>Moving work or keeping a copy</h3>
+    <p><span class="name">Download</span> in the top bar writes everything, the piece included, into one file. <span class="name">Upload</span> opens it again, on this or another computer. API keys are never part of the file.</p>
+    <h3>Starting a different piece</h3>
+    <p><span class="name">Clear</span> asks what to do with the current work:</p>
+    <div class="card"><table>
+      <thead><tr><th>Choice</th><th>What happens</th></tr></thead>
+      <tbody>
+        <tr><td>Save in this browser and clear</td><td>The work joins the list "Kept in this browser" inside the Clear window. Open it from there later, or delete it.</td></tr>
+        <tr><td>Save to disk and clear</td><td>The work is downloaded as a file. Open it later with Upload.</td></tr>
+        <tr><td>Clear without saving</td><td>The work is removed. Undo brings it back until you reload the page.</td></tr>
+        <tr><td>Cancel</td><td>Nothing changes.</td></tr>
+      </tbody>
+    </table></div>
+    <p>Opening a kept piece replaces what is on the screen. If the current work is unsaved, Writer warns you first.</p>
+    <p>Work kept in the browser disappears if you clear the browser's site data. For anything you cannot afford to lose, also save to disk.</p>
+  </section>
+
+  <section class="band band-stone" id="model">
+    <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 17H5"/><path d="M19 7h-9"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></span><h2>Model and key</h2><span class="rule"></span></div>
+    <p>Writer does not come with an AI model of its own. It sends your tiles to the provider you choose, using your own API key, and you pay that provider for the usage.</p>
+    <div class="card"><table>
+      <thead><tr><th>Setting</th><th>What to do</th></tr></thead>
+      <tbody>
+        <tr><td>Provider</td><td>OpenAI, Gemini, Claude or OpenRouter. OpenRouter gives access to models of many companies with one key.</td></tr>
+        <tr><td>Model</td><td>Pick one from the list. <span class="name">Load models</span> reads the provider's current list. "Custom model ID…" lets you type an ID exactly as the provider names it.</td></tr>
+        <tr><td>API key</td><td>Paste the key of the selected provider. Each provider has its own key, and the link under the field leads to the page where you create one.</td></tr>
+        <tr><td>Polish text</td><td>See <a href="#polish">Polish text</a>.</td></tr>
+      </tbody>
+    </table></div>
+    <p>Changes apply at once; Done only closes the window.</p>
+    <h3>Where your data goes</h3>
+    <ul>
+      <li>Keys are stored in this browser only and are sent only to the provider they belong to.</li>
+      <li>When you press Generate, Split or Check, the brief and the tiles involved go to the selected provider. Do not put on a tile what you would not send to that company.</li>
+      <li>If a key looks like it belongs to another provider, Writer says so under the field.</li>
+    </ul>
+  </section>
+
+  <section class="band" id="polish">
+    <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg></span><h2>Polish text</h2><span class="rule"></span></div>
+    <p>When the text is in Polish, Writer adds a set of editorial rules (humanizer-pl) so the result reads less like AI text, and corrects the punctuation: Polish quotation marks „…” and en dashes. This applies to Generate on a tile and to Generate piece.</p>
+    <p>Writer decides the language this way: if the brief names a language ("po polsku", "in English"), that decides. Otherwise it looks at whether your tiles are written in Polish.</p>
+    <p>A line under "The piece" tells you when the rules were used. You can switch them off in the model settings. They make each request to the model noticeably larger, which a provider charges for.</p>
+  </section>
+
+  <section class="band band-stone" id="trouble">
+    <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></span><h2>Messages</h2><span class="rule"></span></div>
+    <p>Messages appear under the brief, and inside the large window when it is open.</p>
+    <div class="card"><table>
+      <thead><tr><th>Message</th><th>What to do</th></tr></thead>
+      <tbody>
+        <tr><td>Add your API key in Settings first</td><td>The selected provider has no key yet. The settings open by themselves; paste the key.</td></tr>
+        <tr><td>The API key was rejected</td><td>The key is wrong, expired or belongs to another provider. Check it in the settings.</td></tr>
+        <tr><td>Rate limit reached</td><td>The provider is limiting your requests. Wait a moment and try again.</td></tr>
+        <tr><td>The answer hit the length limit</td><td>The text may be cut off. Ask for a shorter piece in the brief, or generate part by part.</td></tr>
+        <tr><td>The model declined this request</td><td>The provider's safety filter stopped it. Rephrase the tile.</td></tr>
+        <tr><td>The model returned no text / no usable split / no usable verdict</td><td>Try again, or pick another model.</td></tr>
+        <tr><td>Add a context tile or a brief first</td><td>Check has nothing to check against. Add background material and mark it as Context.</td></tr>
+        <tr><td>This browser could not store the workspace</td><td>The browser's storage is full or blocked. Download your work, or delete pieces kept in the browser through Clear.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+</main>
+
+<footer><a href="index.html">Back to Writer</a></footer>
+
+</body>
+</html>

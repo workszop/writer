@@ -251,6 +251,7 @@ dialog label.check {
 .check input { flex: none; width: 18px; height: 18px; margin-top: 2px; accent-color: var(--ink); }
 #piece-note { margin: -8px 0 16px; }
 .dialog-actions { justify-content: flex-end; margin-top: 24px; }
+.manual-link { color: var(--ink); font-weight: 600; text-underline-offset: 4px; }
 
 /* ─── Floating editor: one tile in a large window ─── */
 #editor { width: min(900px, calc(100vw - 32px)); height: min(760px, calc(100vh - 32px)); padding: 0; overflow: hidden; }

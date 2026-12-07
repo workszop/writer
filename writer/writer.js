@@ -164,7 +164,7 @@ const history = [];
 const busy = new Map(); // tile id (or 'all') -> AbortController
 let editingTile = null; // tile id open in the floating editor
 let editingNumber = null; // tile id whose number is being typed
-let piece = '';
+let piece = ''; // the finished article; saved beside the tiles, see save() and the init at the end
 
 function load() {
   let saved = {};
@@ -228,7 +228,7 @@ const hasKey = () => Boolean(currentKey()) || isFreeModel(ai.provider, ai.model)
 let saveFailed = false;
 function save() {
   try {
-    localStorage.setItem(STORE, JSON.stringify(state));
+    localStorage.setItem(STORE, JSON.stringify({ ...state, piece, pieceHumanized: $('#output').dataset.humanized === 'true' }));
     saveFailed = false;
   } catch {
     if (!saveFailed) notify('This browser could not store the workspace, so the latest changes will not survive a reload. Download the work, or delete pieces kept in this browser (Clear).');
@@ -1248,7 +1248,7 @@ function setPieceEditable(on) {
   $('#output').dataset.editable = String(on);
   $('#piece-to-tile').disabled = !on;
 }
-$('#output-text').oninput = e => { piece = e.target.innerText.replace(/\n$/, ''); };
+$('#output-text').oninput = e => { piece = e.target.innerText.replace(/\n$/, ''); save(); };
 $('#piece-to-tile').onclick = () => {
   if (!piece.trim()) return notify('There is no piece to turn into a tile yet.');
   checkpoint();
@@ -1261,6 +1261,11 @@ setPieceEditable(true);
 $('#download-output').onclick = () => download('piece.md', piece, 'text/markdown');
 
 renderAiState();
+// The piece from the last visit comes back with the tiles.
+try {
+  const saved = JSON.parse(localStorage.getItem(STORE)) || {};
+  if (typeof saved.piece === 'string' && saved.piece) { showPiece(saved.piece); setHumanized(saved.pieceHumanized === true); }
+} catch { /* nothing saved */ }
 render();
 
 // ─── Reveal ───
