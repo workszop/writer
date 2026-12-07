@@ -214,6 +214,20 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   await p.click('#undo');
   w = await ws();
   ok('clear: undo brings the tiles and the brief back', w.tiles.length === 2 && w.brief === 'An essay on tea', JSON.stringify(w));
+  // unsaved work: Open warns first, keeps the work on "Keep", replaces it on "Open and replace"
+  await p.fill('#brief', 'A different essay');
+  await p.click('#clear'); await p.click('.saved-item .link-btn >> nth=0');
+  w = await ws();
+  ok('open: unsaved work brings a warning and nothing is replaced yet', w.open && w.brief === 'A different essay' && await p.evaluate(() => !document.querySelector('#open-warn').hidden && /An essay on tea.*has not been saved/.test(document.querySelector('#open-warn-text').textContent)), JSON.stringify(w));
+  await p.click('#open-keep');
+  w = await ws();
+  ok('open: keeping the current work hides the warning', w.open && w.brief === 'A different essay' && await p.evaluate(() => document.querySelector('#open-warn').hidden), JSON.stringify(w));
+  await p.click('.saved-item .link-btn >> nth=0'); await p.click('#open-replace');
+  w = await ws();
+  ok('open: replacing opens the kept piece', !w.open && w.brief === 'An essay on tea' && w.tiles.length === 2, JSON.stringify(w));
+  await p.click('#clear'); await p.click('.saved-item .link-btn >> nth=0');
+  w = await ws();
+  ok('open: work that is already kept opens without a warning', !w.open && w.brief === 'An essay on tea', JSON.stringify(w));
   await p.click('#clear'); await p.click('#clear-drop');
   ok('clear: without saving clears; no page errors', (await ws()).tiles.join() === '' && errs.length === 0, errs.join());
   await p.click('#clear'); await p.click('.saved-item .link-btn >> nth=1');

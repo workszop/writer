@@ -1083,6 +1083,14 @@ function savedPieces() {
 }
 function storeSaved(list) { localStorage.setItem(LS_SAVED, JSON.stringify(list)); }
 const hasWork = () => Boolean(state.brief.trim() || piece.trim() || state.tiles.some(t => t.text.trim() || t.draft.trim() || (t.prompt || '').trim()));
+// What a workspace holds, without its name and date: two snapshots are the same work when this matches.
+const workOf = data => JSON.stringify([data.brief ?? '', data.tiles ?? [], data.piece ?? '']);
+// Work that opening another piece would lose: there is some, and no kept piece holds exactly it.
+function hasUnsavedWork() {
+  if (!hasWork()) return false;
+  const now = workOf(snapshot());
+  return !savedPieces().some(item => workOf(item) === now);
+}
 function pieceName(data) {
   const first = [data.piece, data.brief, ...data.tiles.map(t => t.text)].map(t => String(t || '').trim()).find(Boolean) || '';
   // The first line that still says something once a Markdown heading mark is taken off.
@@ -1096,11 +1104,20 @@ function clearWorkspace() {
 function renderSaved() {
   const list = savedPieces();
   $('#saved-wrap').hidden = !list.length;
+  $('#open-warn').hidden = true;
   $('#saved-list').replaceChildren(...list.map(item => {
     const name = String(item.name || 'Untitled');
     const row = el('li', { className: 'saved-item' });
     const open = el('button', { type: 'button', className: 'link-btn', textContent: 'Open' });
-    open.onclick = () => { restore(item); $('#clear-dialog').close(); notify(`Opened "${name}".`, true); };
+    const openIt = () => { restore(item); $('#clear-dialog').close(); notify(`Opened "${name}".`, true); };
+    // Opening replaces the workspace, so unsaved work is named first and the user decides.
+    open.onclick = () => {
+      if (!hasUnsavedWork()) return openIt();
+      $('#open-warn-text').textContent = `Opening "${name}" will replace the current work, which has not been saved. Save it with a button above first, or replace it.`;
+      $('#open-replace').onclick = openIt;
+      $('#open-warn').hidden = false;
+      $('#open-keep').focus();
+    };
     const remove = el('button', { type: 'button', className: 'link-btn', textContent: 'Delete' });
     // The list is read again and matched by content: another tab may have added or removed pieces since.
     const same = JSON.stringify(item);
@@ -1138,6 +1155,7 @@ $('#clear-browser').onclick = () => {
 };
 $('#clear-disk').onclick = () => { saveToDisk(); clearWorkspace(); notify('Saved to a file. Open it again with Upload.', true); };
 $('#clear-drop').onclick = clearWorkspace;
+$('#open-keep').onclick = () => { $('#open-warn').hidden = true; };
 // DOM contract: the output says whether the piece was written with the humanizer-pl rules.
 function setHumanized(on) {
   $('#output').dataset.humanized = String(on);
