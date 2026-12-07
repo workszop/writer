@@ -92,17 +92,22 @@ const VERDICTS = {
   undecided: { icon: 'question', label: 'The context does not settle this' },
 };
 
-const SYSTEM = `You are a writing partner helping an author build an article out of tiles.
-Each tile is either a story part (numbered, in the order it appears in the article) or a context tile (background the author wants you to know: facts, audience, tone, sources).
-Context tiles inform the writing but are never reproduced as passages of the article.
-Write in the language the author's tiles are written in, unless the brief says otherwise.
-Stay with the author's own claims and facts; do not invent quotes, numbers or sources.
-A part or a context tile can carry <instructions> from the author: follow them for that tile only, and where they conflict with the brief, they win for that tile.
-Reply with the requested text only: no preamble, no notes to the author, no closing remarks.`;
+const SYSTEM = `You are working inside Writer, an app where an author builds an article out of tiles. The author reads your answer directly in the app and will edit and publish it under their own name, so reply with the requested text only: no preamble, no comments to the author, no closing remarks.
+
+What you receive:
+- <brief>: what the piece is, for whom, how long and in what tone. It applies to everything.
+- <context>: background tiles with facts, sources, audience and tone notes. Use them as knowledge. Do not turn them into passages of the article.
+- <part number="N">: the story tiles, in the order they appear in the article. Each has <notes>, which can be anything from a few keywords to finished paragraphs, and may have a <draft> written earlier from those notes.
+- <instructions> inside a part or a context tile: the author's wishes for that tile alone. Where they conflict with the brief, they win for that tile.
+- <check> inside a part: the result of checking that part's claim against the context. With verdict "supported" and a source, cite that source where the text makes the claim. With "refuted" or "undecided" the context does not back the claim: keep it, since it is the author's, but present it as the author's view rather than as established fact, and add no evidence for it.
+
+The author's material is the substance and your job is the writing. Every thesis, fact, number, name and quote in your text comes from the notes or the context. When the notes are thin, write less rather than adding material of your own. Name a source only when the context names it.
+
+Write in the language of the author's tiles unless the brief names another one. Where the notes contain the author's own sentences, match their voice and register.`;
 
 // ─── Polish pieces ───
-// A piece in Polish is written with the humanizer-pl rules (humanizer-pl.js) on top of SYSTEM.
-const HUMANIZER_INTRO = `The piece is in Polish. Write it following the editorial skill below, in its embedded mode ("Tryb osadzony"): run its draft, audit and rewrite loop internally and reply with the final piece only. You cannot run check.sh here; the app applies its punctuation fix to your answer. Its rule against inventing facts covers everything you write.`;
+// Polish text, a single part or the whole piece, is written with the humanizer-pl rules (humanizer-pl.js) on top of SYSTEM.
+const HUMANIZER_INTRO = `The text is in Polish. Write it following the editorial skill below, in its embedded mode ("Tryb osadzony"): run its draft, audit and rewrite loop internally and reply with the final text only. You cannot run check.sh here; the app applies its punctuation fix to your answer. Its rule against inventing facts covers everything you write.`;
 const OTHER_LANGUAGE = /\b(in|into)\s+(english|german|french|spanish|italian|ukrainian|czech)\b|\bpo\s+(angielsku|niemiecku|francusku|hiszpańsku|włosku|ukraińsku|czesku)(?!\p{L})/iu;
 const POLISH_ASKED = /\b(in|into)\s+polish\b|\bpo\s+polsku\b/i;
 const POLISH_LETTER_SHARE = 0.02; // ą ć ę ł ń ś ź ż are about 6% of the letters in Polish prose
@@ -725,6 +730,30 @@ function parseCheck(raw, context) {
 
 // A tile's own instructions travel with it wherever the tile is sent to the model.
 const tilePrompt = tile => ((tile.prompt || '').trim() ? `\n<instructions>\n${tile.prompt.trim()}\n</instructions>` : '');
+// A check verdict travels with its part, so a claim the context does not back is not written as fact.
+const attr = text => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+function tileCheck(tile) {
+  const check = tile.check;
+  if (!check) return '';
+  const source = check.source ? ` source="${attr(check.source)}"` : '';
+  return `\n<check verdict="${check.verdict}"${source}>${check.reason}</check>`;
+}
+// Polish text gets the humanizer-pl rules and the punctuation fix, unless switched off in the settings.
+function polishRules(parts) {
+  const on = state.humanize && pieceIsPolish(parts);
+  return {
+    on,
+    system: on ? `${SYSTEM}\n\n${HUMANIZER_INTRO}\n\n${HUMANIZER_PL.text}` : SYSTEM,
+    finish: on ? fixPolishPunctuation : text => text,
+  };
+}
+// Where the part sits decides how it may begin and end.
+function positionLine(n, total) {
+  if (total === 1) return 'This is the only part of the article: start straight with the subject and end on its own final point.';
+  if (n === 1) return 'This part opens the article: start straight with the subject.';
+  if (n === total) return 'This part closes the article: end on its own final point without recapping the earlier parts.';
+  return `This part sits mid-article: do not introduce the topic again and do not summarise. Pick up where part ${n - 1} ends and stop where part ${n + 1} can follow.`;
+}
 function contextBlock() {
   const brief = state.brief.trim();
   const context = state.tiles.filter(t => t.context && t.text.trim());
@@ -737,7 +766,7 @@ function contextBlock() {
 function partsBlock(parts) {
   return parts.map((t, i) => {
     const draft = t.draft.trim() ? `\n<draft>\n${t.draft.trim()}\n</draft>` : '';
-    return `<part number="${i + 1}">\n<notes>\n${t.text.trim()}\n</notes>${tilePrompt(t)}${draft}\n</part>`;
+    return `<part number="${i + 1}">\n<notes>\n${t.text.trim()}\n</notes>${tilePrompt(t)}${tileCheck(t)}${draft}\n</part>`;
   }).join('\n\n');
 }
 
@@ -762,25 +791,34 @@ function generateTile(tile) {
   return run(tile.id, async signal => {
     const parts = storyTiles().filter(t => t.text.trim());
     const n = parts.indexOf(tile) + 1;
+    const redo = tile.draft.trim()
+      ? `\n- The <draft> in part ${n} is an earlier attempt the author wants replaced. Write a clearly different version, not a polish of it.`
+      : '';
     const prompt = `${contextBlock()}
 
 Here are all the parts of the article, in order:
 
 ${partsBlock(parts)}
 
-Write the text of part ${n} only. Develop its notes into finished prose that fits between its neighbours without repeating them. Do not write the other parts.`;
+Write part ${n} of ${parts.length}. The other parts are there so you know what comes before and after: do not write them and do not repeat what they cover.
+
+- Turn the notes of part ${n} into finished prose. Keep every point they make, in the author's order, and keep the author's phrasing where it already works. If the notes are already finished prose, edit them lightly instead of rewriting.
+- ${positionLine(n, parts.length)}
+- Length: if the brief gives a length for the whole piece, write this part's share of it, judged by how much its notes hold compared with the other parts. Otherwise write one to three paragraphs.
+- Plain paragraphs only: no title, no heading, no Markdown. Use a list only if the notes are a list or the instructions ask for one.${redo}`;
+    const { system, finish } = polishRules(parts);
     tile.draft = '';
     render();
     const draftText = () => $(`[data-id="${tile.id}"] .draft p`);
     const editorDraft = () => (editingTile === tile.id ? $('#editor-draft .draft p') : null);
-    await callModel({
-      prompt, maxTokens: 16000, signal,
+    tile.draft = finish(await callModel({
+      prompt, maxTokens: 16000, signal, system,
       onText: text => {
-        tile.draft = text;
+        tile.draft = finish(text);
         if (!draftText() || (editingTile === tile.id && !editorDraft())) render();
-        else { draftText().textContent = text; if (editorDraft()) editorDraft().textContent = text; }
+        else { draftText().textContent = tile.draft; if (editorDraft()) editorDraft().textContent = tile.draft; }
       },
-    });
+    }));
   });
 }
 
@@ -841,10 +879,14 @@ Here are the parts of the article, in the order they must appear:
 
 ${partsBlock(parts)}
 
-Write the complete piece. Follow the parts in this order and cover every one of them. Where a part has a draft, build on that draft rather than starting over, and smooth the transitions between parts so the piece reads as one text. Start with a title on its own line; use Markdown headings only if the piece is long enough to need them.`;
-    const humanize = state.humanize && pieceIsPolish(parts);
-    const system = humanize ? `${SYSTEM}\n\n${HUMANIZER_INTRO}\n\n${HUMANIZER_PL.text}` : SYSTEM;
-    const finish = humanize ? fixPolishPunctuation : text => text;
+Write the complete article.
+
+- Follow the parts in this order and cover each one. Do not add a thesis, example or section that no part contains. You may add connecting sentences, and a short opening or closing if the first or last part does not already provide one.
+- Where a part has a draft, the author has already seen that text: keep its content and wording, and change only what is needed to join it to its neighbours and remove repetition. If the notes say something the draft lacks or contradicts, the notes win. Where a part has only notes, develop them to the same depth as the drafted parts.
+- The result reads as one text by one author: one voice, one person and tense, terms used the same way throughout, and no point made twice because two parts touch it.
+- Length: follow the brief. If it gives none, let the material decide and do not pad.
+- Format: the first line is the title as plain text. Then a blank line and the article. Use "##" subheadings only if the piece runs past roughly 800 words or the brief asks for them. No bold, and lists only where a part's notes or instructions call for one.`;
+    const { on: humanize, system, finish } = polishRules(parts);
     piece = '';
     target.textContent = '';
     setPieceEditable(false);

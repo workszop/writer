@@ -234,6 +234,26 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   ok('clear: a kept piece can be deleted', await p.evaluate(() => document.querySelector('#saved-wrap').hidden && JSON.parse(localStorage['writer.saved.v1']).length === 0));
   await p.context().close(); }
 
+// 7e generation prompts: position, redo, check verdicts
+{ const tiles = [
+    { id: 'a', text: 'Tea has caffeine.', context: false, draft: '', check: { verdict: 'supported', reason: 'Stated.', source: 'Tea "Report" 2024' } },
+    { id: 'b', text: 'Tea cures colds.', context: false, draft: 'Old draft.', check: { verdict: 'refuted', reason: 'Context says no.', source: '' } },
+    { id: 'c', text: 'Drink it hot.', context: false, draft: '' },
+    { id: 'x', text: 'Background.', context: true, draft: '' }];
+  const { p, reqs, errs } = await open({ ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), 'notki.writer.v1': { brief: '', tiles } }, { 'chat/completions': { body: sse([{ choices: [{ delta: { content: 'New text' }, finish_reason: 'stop' }] }]) } });
+  const gen = async id => { const before = reqs.length; await p.click(`.tile[data-id="${id}"] .act >> nth=0`); await p.waitForFunction(id => document.querySelector(`.tile[data-id="${id}"] .draft p`)?.textContent === 'New text' && !document.querySelector(`.tile[data-id="${id}"] .icon-spin`), id, { timeout: 5000 }).catch(() => {}); return reqs[before]?.body.messages[1].content || ''; };
+  const first = await gen('a'), mid = await gen('b'), last = await gen('c');
+  ok('tile prompt: part n of N and the opening rule', /Write part 1 of 3\./.test(first) && /opens the article/.test(first) && !/earlier attempt/.test(first), first.slice(-700));
+  ok('tile prompt: mid-article rule names its neighbours; old draft marked for replacement', /Write part 2 of 3\./.test(mid) && /where part 1 ends and stop where part 3 can follow/.test(mid) && /The <draft> in part 2 is an earlier attempt/.test(mid) && /<draft>\s*Old draft\./.test(mid), mid.slice(-700));
+  ok('tile prompt: closing rule', /Write part 3 of 3\./.test(last) && /closes the article/.test(last));
+  ok('prompts carry the check verdicts with reason and source', /<check verdict="supported" source="Tea &quot;Report&quot; 2024">Stated\.<\/check>/.test(first) && /<check verdict="refuted">Context says no\.<\/check>/.test(first) && (first.match(/<check /g) || []).length === 2);
+  ok('system prompt explains checks and notes', /<check> inside a part/.test(reqs[0].body.messages[0].content) && /present it as the author's view/.test(reqs[0].body.messages[0].content));
+  const before = reqs.length; await p.click('#generate-all');
+  await p.waitForFunction(() => document.querySelector('#output').dataset.editable === 'true' && document.querySelector('#output-text').textContent === 'New text', null, { timeout: 5000 }).catch(() => {});
+  const all = reqs[before]?.body.messages[1].content || '';
+  ok('piece prompt: new rules, checks included; no page errors', /Write the complete article\./.test(all) && /the notes win/.test(all) && /first line is the title as plain text/.test(all) && (all.match(/<check /g) || []).length === 2 && errs.length === 0, all.slice(-500) + errs.join());
+  await p.context().close(); }
+
 // 8 load models: openrouter keyless; openai needs key
 { const { p, reqs } = await open(ai('openrouter', 'openai/gpt-6-luna'), { 'openrouter.ai/api/v1/models': { type: 'application/json', body: JSON.stringify({ data: [{ id: 'zeta/z-1', architecture: { output_modalities: ['text'] } }, { id: 'alpha/img', architecture: { output_modalities: ['image'] } }, { id: 'alpha/a-1', architecture: { output_modalities: ['text'] } }] }) } });
   await p.click('#open-settings'); await p.click('#load-models');
@@ -342,7 +362,7 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
     return r; };
   const PL = 'Notatki o herbacie: zaparzyć ją w gorącej wodzie, żeby była mocna. Później dodać cytrynę i miód, jeśli ktoś lubi słodką.';
   let r = await run(PL);
-  ok('polish tiles: skill sent in the system prompt', r.sys.includes('Humanizer PL') && r.sys.includes('Tryb osadzony') && r.sys.startsWith('You are a writing partner') && r.sys.length > 30000, String(r.sys.length));
+  ok('polish tiles: skill sent in the system prompt', r.sys.includes('Humanizer PL') && r.sys.includes('Tryb osadzony') && r.sys.startsWith('You are working inside Writer') && r.sys.length > 30000, String(r.sys.length));
   ok('polish piece: punctuation fixed, code and link untouched', r.out === 'Tytuł\n\nPowiedziała „dość” i wyszła – bez słowa. Kod `a - b` i https://x.pl/a-b zostają. To – jak widać – działa.', r.out);
   ok('polish piece: flagged and noted', r.flag === 'true' && r.note && r.errs.length === 0, r.flag + r.errs.join());
   await r.p.reload(); await r.p.waitForSelector('.tile'); await r.p.click('#open-settings');
@@ -359,7 +379,10 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   ok('switch-off persists', !(await r.p.isChecked('#humanize'))); await r.p.context().close(); }
 { const { p, reqs } = await open(ai('claude', 'claude-haiku-5-5', { claude: 'sk-ant-FAKEc' }), { 'v1/messages': { body: sse([{ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Szkic części — gotowy.' } }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }]) } });
   const r = await generate(p, 'Notatki o herbacie: zaparzyć ją w gorącej wodzie, żeby była mocna.');
-  ok('single tile Generate is unchanged (no skill, no fix)', !reqs[0].body.system.includes('Humanizer PL') && r.draft === 'Szkic części — gotowy.', r.draft); await p.context().close(); }
+  ok('polish tile Generate: skill in the system prompt, punctuation fixed', reqs[0].body.system.includes('Humanizer PL') && r.draft === 'Szkic części – gotowy.' && await p.evaluate(() => JSON.parse(localStorage['notki.writer.v1']).tiles[0].draft) === 'Szkic części – gotowy.', r.draft);
+  await p.click('#open-settings'); await p.uncheck('#humanize'); await p.click('#close-settings');
+  const r2 = await generate(p, 'Notatki o herbacie: zaparzyć ją w gorącej wodzie, żeby była mocna.');
+  ok('polish tile Generate with the rules off: no skill, no fix', !reqs[1].body.system.includes('Humanizer PL') && r2.draft === 'Szkic części — gotowy.', r2.draft); await p.context().close(); }
 
 console.log(`\n${pass} passed, ${fail} failed`);
 await b.close();
