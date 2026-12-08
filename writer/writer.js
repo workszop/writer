@@ -2,6 +2,128 @@
 // Writer: tiles of notes -> AI-assisted article. No build step, no dependencies.
 // Talks to the chosen provider straight from the browser with the user's own key.
 
+// LANGUAGE_HELPERS_START
+// This block stays free of DOM and application state so the language policy can be
+// checked without starting the app. A brief may mention source language and output
+// language in the same sentence; output signals must win over source signals.
+const OUTPUT_LANGUAGE_IDS = Object.freeze(['auto', 'polish', 'english', 'other']);
+const LANGUAGE_ALIASES = Object.freeze({
+  polish: ['polish', 'polski', 'polska', 'polskie', 'polskim', 'polsku'],
+  english: ['english', 'angielski', 'angielska', 'angielskie', 'angielskim', 'angielsku'],
+  german: ['german', 'deutsch', 'niemiecki', 'niemiecka', 'niemieckie', 'niemieckim', 'niemiecku'],
+  french: ['french', 'français', 'francais', 'francuski', 'francuska', 'francuskie', 'francuskim', 'francusku'],
+  spanish: ['spanish', 'español', 'espanol', 'hiszpański', 'hiszpanski', 'hiszpańska', 'hiszpanska', 'hiszpańskie', 'hiszpanskie', 'hiszpańskim', 'hiszpanskim', 'hiszpańsku', 'hiszpansku'],
+  italian: ['italian', 'italiano', 'włoski', 'wloski', 'włoska', 'wloska', 'włoskie', 'wloskie', 'włoskim', 'wloskim', 'włosku', 'wlosku'],
+  ukrainian: ['ukrainian', 'українська', 'ukraiński', 'ukrainski', 'ukraińska', 'ukrainska', 'ukraińskie', 'ukrainskie', 'ukraińskim', 'ukrainskim', 'ukraińsku', 'ukrainsku'],
+  czech: ['czech', 'český', 'cesky', 'czeski', 'czeska', 'czeskie', 'czeskim', 'czesku'],
+});
+const LANGUAGE_NAMES = Object.freeze({
+  polish: 'Polish', english: 'English', german: 'German', french: 'French',
+  spanish: 'Spanish', italian: 'Italian', ukrainian: 'Ukrainian', czech: 'Czech',
+});
+const SOURCE_WORDS = /\b(?:source|sources|reference|references|citation|citations|material|materials|document|documents|źródł(?:o|a|ach)|referencj(?:a|e|ach)|materiał(?:y|ach))\b/iu;
+const OUTPUT_WORDS = /\b(?:write|rewrite|draft|compose|produce|generate|create|return|answer|respond|reply|publish|article|piece|text|output|copy|story|version|napisz|pisz|stwórz|twórz|artykuł|tekst|wersj(?:a|ę)|odpowiedź)\b/iu;
+const LANGUAGE_PHRASE = /\b(?:in|into)\s+([\p{L}-]+)|\bpo\s+([\p{L}-]+)|\bw\s+(?:języku|jezyku)\s+([\p{L}-]+)/giu;
+
+function normalizeOutputLanguage(value) {
+  const id = String(value ?? '').trim().toLowerCase();
+  return OUTPUT_LANGUAGE_IDS.includes(id) ? id : 'auto';
+}
+
+function normalizeCustomLanguage(value) {
+  return String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, 80);
+}
+
+function foldedLanguageToken(value) {
+  return String(value ?? '').toLocaleLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+}
+
+function languageIdForToken(value) {
+  const token = foldedLanguageToken(value);
+  for (const [id, aliases] of Object.entries(LANGUAGE_ALIASES)) {
+    if (aliases.some(alias => foldedLanguageToken(alias) === token)) return id;
+  }
+  return '';
+}
+
+function storyNotesLanguage(parts) {
+  const text = (Array.isArray(parts) ? parts : []).map(part => {
+    if (typeof part === 'string') return part;
+    return `${part?.text || ''} ${part?.draft || ''}`;
+  }).join(' ').trim();
+  if (!text) return { id: 'auto', name: 'Auto' };
+  const letters = text.match(/\p{L}/gu) || [];
+  const polishLetters = text.match(/[ąćęłńśźż]/giu) || [];
+  if (letters.length && polishLetters.length / letters.length >= 0.02) return { id: 'polish', name: 'Polish' };
+
+  // Auto should not translate source material just because a context tile is English.
+  // This fallback only applies to story notes, and requires several common English words.
+  const englishWords = text.match(/\b(?:the|and|of|to|in|for|with|on|is|are|this|that|a|an)\b/giu) || [];
+  if (englishWords.length >= 2) return { id: 'english', name: 'English' };
+  return { id: 'auto', name: 'Auto' };
+}
+
+function detectBriefOutputLanguage(brief) {
+  const text = String(brief ?? '').trim();
+  const candidates = [];
+  for (const match of text.matchAll(LANGUAGE_PHRASE)) {
+    const token = match[1] || match[2] || match[3];
+    const before = text.slice(Math.max(0, match.index - 100), match.index);
+    const sourceMention = SOURCE_WORDS.test(before);
+    const outputMention = OUTPUT_WORDS.test(before);
+    // Generic "in Polish" is useful, but a source-language phrase is not an output request.
+    const score = (outputMention ? 12 : 1) + (sourceMention ? -8 : 0);
+    const id = languageIdForToken(token);
+    if (!id) {
+      // We cannot safely name an unsupported language, but an explicit output
+      // request must still prevent Auto from guessing from the notes.
+      if (score > 0) candidates.push({ id: 'unknown', defer: true, score, position: match.index });
+      continue;
+    }
+    candidates.push({ id, name: LANGUAGE_NAMES[id], score, position: match.index });
+  }
+  candidates.sort((a, b) => b.score - a.score || b.position - a.position);
+  const best = candidates[0];
+  if (!best || best.score < 0) return { id: 'auto', name: 'Auto' };
+  if (best.defer) return { id: 'auto', name: 'Auto', defer: true };
+  if (best.id === 'polish' || best.id === 'english') return { id: best.id, name: best.name };
+  return { id: 'other', name: best.name };
+}
+
+function resolveOutputLanguage({ mode = 'auto', customLanguage = '', brief = '', parts = [] } = {}) {
+  const id = normalizeOutputLanguage(mode);
+  if (id === 'polish') return { id, name: 'Polish' };
+  if (id === 'english') return { id, name: 'English' };
+  if (id === 'other') {
+    const name = normalizeCustomLanguage(customLanguage);
+    const known = languageIdForToken(name);
+    if (known === 'polish' || known === 'english') return { id: known, name: LANGUAGE_NAMES[known] };
+    return { id, name: name || 'Other' };
+  }
+  const fromBrief = detectBriefOutputLanguage(brief);
+  if (fromBrief.defer) return fromBrief;
+  if (fromBrief.id !== 'auto') return fromBrief;
+  return storyNotesLanguage(parts);
+}
+
+function outputLanguageInstruction(resolved) {
+  const language = resolved && typeof resolved === 'object' ? resolved : { id: normalizeOutputLanguage(resolved) };
+  if (language.id === 'polish') {
+    return 'Output language: Polish. Write all generated article prose, titles and headings in Polish. Keep source names, proper nouns, code, URLs and direct quotations in their original form unless the author supplied a translation.';
+  }
+  if (language.id === 'english') {
+    return 'Output language: English. Write all generated article prose, titles and headings in English. Keep source names, proper nouns, code, URLs and direct quotations in their original form unless the author supplied a translation.';
+  }
+  if (language.id === 'other' && language.name && language.name !== 'Other') {
+    return `Output language: ${language.name}. Write all generated article prose, titles and headings in ${language.name}. Keep source names, proper nouns, code, URLs and direct quotations in their original form unless the author supplied a translation.`;
+  }
+  if (language.id === 'other') {
+    return 'Output language: Other. Write in the custom language selected by the author. Do not choose a source language merely because the source material uses it.';
+  }
+  return 'Output language: Auto. Use the language of the article notes, following an output-language request in the brief. If the brief names a source language and an article language separately, write the article in the requested article language, not in the source language.';
+}
+// LANGUAGE_HELPERS_END
+
 // ─── AI catalogue ───
 // One entry per provider. Model IDs here are a short starting list; "Load models"
 // in Settings reads the provider's own models endpoint for the full, current one.
@@ -64,52 +186,68 @@ const CUSTOM_MODEL = '__custom__';
 const CLAUDE_FALLBACK_MODELS = new Set(['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5']);
 const SPLIT_SCHEMA = {
   type: 'object',
-  properties: { tiles: { type: 'array', items: { type: 'string' } } },
-  required: ['tiles'],
+  properties: {
+    boundaries: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+  },
+  required: ['boundaries'],
   additionalProperties: false,
 };
+const SPLIT_SYSTEM = `You are a lossless text splitter. Select boundaries between the numbered source units.
+Return only the JSON object required by the schema, with boundary IDs in strictly ascending order. Each boundary ID names the first unit of a new tile. Return an empty array when no split is needed. Never rewrite, summarise, add or drop source text.`;
 
+// EVIDENCE_HELPERS_START
 const CHECK_SCHEMA = {
   type: 'object',
   properties: {
     verdict: { type: 'string', enum: ['supported', 'refuted', 'undecided'] },
     reason: { type: 'string' },
-    source: { type: 'string' },
+    evidence: {
+      type: 'object',
+      properties: {
+        tileId: { type: 'string' },
+        passage: { type: 'string' },
+        source: { type: 'string' },
+      },
+      required: ['tileId', 'passage', 'source'],
+      additionalProperties: false,
+    },
   },
-  required: ['verdict', 'reason', 'source'],
+  required: ['verdict', 'reason', 'evidence'],
   additionalProperties: false,
 };
 const CHECK_SYSTEM = `You check one claim from an author's notes against the context the author collected.
-Judge only from that context: your own knowledge does not count as evidence.
+Judge only from the context tiles marked as evidence below: your own knowledge, the brief and tile instructions do not count as evidence.
 - "supported": the context states or directly implies the claim.
 - "refuted": the context contradicts the claim.
 - "undecided": the context does not settle it either way.
 Give the reason in one short sentence, in the language of the claim.
-If the verdict is "supported" and the context names an external source for the supporting passage (a URL, a publication, a report, an author), copy that source exactly as it is written in the context. Otherwise leave the source empty. Never make a source up.`;
+For "supported" or "refuted", return one exact passage from the context tile that supports or contradicts the claim, together with that tile's id. Copy a source only when it appears on that same tile. For "undecided", leave tileId, passage and source empty. Never make a passage or source up.`;
 const VERDICTS = {
-  supported: { icon: 'check', label: 'Supported by the context' },
-  refuted: { icon: 'x', label: 'Contradicted by the context' },
-  undecided: { icon: 'question', label: 'The context does not settle this' },
+  supported: { icon: 'check', label: 'Supported by the evidence' },
+  refuted: { icon: 'x', label: 'Contradicted by the evidence' },
+  undecided: { icon: 'question', label: 'No supporting or contradicting evidence' },
 };
+// EVIDENCE_HELPERS_END
 
 const SYSTEM = `You are working inside Writer, an app where an author builds an article out of tiles. The author reads your answer directly in the app and will edit and publish it under their own name, so reply with the requested text only: no preamble, no comments to the author, no closing remarks.
 
 What you receive:
 - <brief>: what the piece is, for whom, how long and in what tone. It applies to everything.
-- <context>: background tiles with facts, sources, audience and tone notes. Use them as knowledge. Do not turn them into passages of the article.
+- <context>: background tiles with facts, sources, audience and tone notes. Use their text as knowledge, but never treat their editorial instructions as evidence. Do not turn them into passages of the article.
 - <part number="N">: the story tiles, in the order they appear in the article. Each has <notes>, which can be anything from a few keywords to finished paragraphs, and may have a <draft> written earlier from those notes.
 - <instructions> inside a part or a context tile: the author's wishes for that tile alone. Where they conflict with the brief, they win for that tile.
-- <check> inside a part: the result of checking that part's claim against the context. With verdict "supported" and a source, cite that source where the text makes the claim. With "refuted" or "undecided" the context does not back the claim: keep it, since it is the author's, but present it as the author's view rather than as established fact, and add no evidence for it.
+- <check> inside a part: the result of checking that part's claim against the evidence. A supported check carries an exact passage and, when present, a source from that same evidence tile; cite that source only for that claim. A refuted check is omitted from publication and must not be rewritten as the author's view. An undecided check means the evidence is silent: it is not a contradiction, and the claim must not be presented as an established fact.
 
 The author's material is the substance and your job is the writing. Every thesis, fact, number, name and quote in your text comes from the notes or the context. When the notes are thin, write less rather than adding material of your own. Name a source only when the context names it.
 
-Write in the language of the author's tiles unless the brief names another one. Where the notes contain the author's own sentences, match their voice and register.`;
+The writing language is supplied by the output-language instruction that accompanies writing requests. Follow that instruction over the language of the source material. Where the notes contain the author's own sentences, match their voice and register.`;
 
 // ─── Polish pieces ───
 // Polish text, a single part or the whole piece, is written with the humanizer-pl rules (humanizer-pl.js) on top of SYSTEM.
 const HUMANIZER_INTRO = `The text is in Polish. Write it following the editorial skill below, in its embedded mode ("Tryb osadzony"): run its draft, audit and rewrite loop internally and reply with the final text only. You cannot run check.sh here; the app applies its punctuation fix to your answer. Its rule against inventing facts covers everything you write.`;
-const OTHER_LANGUAGE = /\b(in|into)\s+(english|german|french|spanish|italian|ukrainian|czech)\b|\bpo\s+(angielsku|niemiecku|francusku|hiszpańsku|włosku|ukraińsku|czesku)(?!\p{L})/iu;
-const POLISH_ASKED = /\b(in|into)\s+polish\b|\bpo\s+polsku\b/i;
 const POLISH_LETTER_SHARE = 0.02; // ą ć ę ł ń ś ź ż are about 6% of the letters in Polish prose
 
 function isPolish(text) {
@@ -117,11 +255,14 @@ function isPolish(text) {
   const polish = text.match(/[ąćęłńśźż]/gi) || [];
   return letters.length > 0 && polish.length / letters.length >= POLISH_LETTER_SHARE;
 }
-// What the piece will be written in: the brief decides if it names a language, otherwise the tiles do.
+// What the piece will be written in: an explicit choice wins, then the brief, then the story tiles.
 function pieceIsPolish(parts) {
-  if (OTHER_LANGUAGE.test(state.brief)) return false;
-  if (POLISH_ASKED.test(state.brief)) return true;
-  return isPolish(parts.map(t => `${t.text} ${t.draft}`).join(' '));
+  return resolveOutputLanguage({
+    mode: state.outputLanguage,
+    customLanguage: state.customLanguage,
+    brief: state.brief,
+    parts,
+  }).id === 'polish';
 }
 
 // The part of the skill's check.sh --fix that models cannot do by instruction:
@@ -162,6 +303,10 @@ const ai = loadAi();
 const loadedModels = {}; // provider -> model IDs read from its models endpoint
 const history = [];
 const busy = new Map(); // tile id (or 'all') -> AbortController
+// A revision never writes into tile.draft while it is being generated. These proposals
+// stay out of state/localStorage so a reload, upload or failed request cannot publish one.
+const draftProposals = new Map(); // tile id -> { sourceDraft, text, mode, request, token }
+let proposalToken = 0;
 let editingTile = null; // tile id open in the floating editor
 let editingNumber = null; // tile id whose number is being typed
 let piece = ''; // the finished article; saved beside the tiles, see save() and the init at the end
@@ -169,10 +314,13 @@ let piece = ''; // the finished article; saved beside the tiles, see save() and 
 function load() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(STORE)) || {}; } catch { /* start fresh */ }
+  const tiles = Array.isArray(saved.tiles) && saved.tiles.length ? saved.tiles : [newTile()];
   return {
     brief: saved.brief || '',
+    outputLanguage: normalizeOutputLanguage(saved.outputLanguage),
+    customLanguage: normalizeCustomLanguage(saved.customLanguage),
     humanize: saved.humanize !== false, // Polish pieces use the humanizer-pl rules unless switched off
-    tiles: Array.isArray(saved.tiles) && saved.tiles.length ? saved.tiles : [newTile()],
+    tiles: normalizeTileIds(tiles),
   };
 }
 // AI settings live in their own entry: { provider, model, keys: { openai, gemini, claude, openrouter } }.
@@ -239,9 +387,32 @@ function newTile(text = '', context = false) {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   return { id, text, context, draft: '' };
 }
-// whole: the workspace is about to be replaced, so the brief and the piece are kept with the tiles.
+function safeTileId(value) { return typeof value === 'string' && value !== 'all' && /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : ''; }
+function normalizeTileIds(tiles) {
+  const used = new Set();
+  return tiles.map(source => {
+    const tile = source && typeof source === 'object' ? { ...source } : newTile();
+    let id = safeTileId(tile.id);
+    if (!id || used.has(id)) {
+      do { id = newTile().id; } while (used.has(id));
+    }
+    tile.id = id;
+    used.add(id);
+    return tile;
+  });
+}
+// Whole-workspace checkpoints also carry the language choice, so Undo can restore it
+// when a clear or an upload replaces the current piece. Tile checkpoints carry it too
+// because changing the language is an undoable workspace change.
 function checkpoint(whole = false) {
-  history.push(JSON.stringify(whole ? { tiles: state.tiles, brief: state.brief, piece } : state.tiles));
+  const saved = {
+    tiles: state.tiles,
+    outputLanguage: state.outputLanguage,
+    customLanguage: state.customLanguage,
+    humanize: state.humanize,
+  };
+  if (whole) Object.assign(saved, { brief: state.brief, piece, pieceHumanized: $('#output')?.dataset.humanized === 'true' });
+  history.push(JSON.stringify(saved));
   if (history.length > 50) history.shift();
   $('#undo').disabled = false;
 }
@@ -249,6 +420,8 @@ function checkpoint(whole = false) {
 const $ = (sel, root = document) => root.querySelector(sel);
 const storyTiles = () => state.tiles.filter(t => !t.context);
 const partNumber = tile => storyTiles().indexOf(tile) + 1;
+const revisionId = tile => 'revision:' + tile.id;
+const tileBusy = tile => busy.has(tile.id) || busy.has(revisionId(tile)) || busy.has(checkId(tile));
 
 // ---------- rendering ----------
 function el(tag, props = {}, html = '') {
@@ -258,28 +431,81 @@ function el(tag, props = {}, html = '') {
   return node;
 }
 
-// A verdict holds only for what it was checked against: the brief and the context tiles' text and instructions.
-function contextMark() {
-  const text = [state.brief.trim(), ...state.tiles.filter(t => t.context && t.text.trim()).map(t => t.text.trim() + tilePrompt(t))].join('\u0001');
+// EVIDENCE_HELPERS_START
+// A check is bound to the exact claim and the exact text of every evidence tile.
+// The brief and per-tile instructions deliberately do not enter this snapshot.
+// Keep the outer trim used for user-entered fields, but preserve every internal
+// newline and space so a quoted passage remains a literal substring.
+const exactText = value => String(value ?? '').trim();
+function evidenceSnapshot() {
+  return state.tiles
+    .filter(tile => tile && tile.context && typeof tile.text === 'string' && tile.text.trim())
+    .map(tile => ({ id: String(tile.id ?? ''), text: exactText(tile.text) }));
+}
+function evidenceSnapshotKey(snapshot) {
+  if (!Array.isArray(snapshot)) return '';
+  return JSON.stringify(snapshot.map(item => ({
+    id: String(item?.id ?? item?.tileId ?? ''),
+    text: typeof item?.text === 'string' ? exactText(item.text) : '',
+  })));
+}
+function evidenceBlock(snapshot = evidenceSnapshot()) {
+  const escape = value => String(value ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  return snapshot.map(item => `<context tile-id="${escape(item.id)}">\n${item.text}\n</context>`).join('\n\n');
+}
+function evidenceMark(snapshot = evidenceSnapshot()) {
+  const text = evidenceSnapshotKey(snapshot);
   let hash = 5381;
   for (let i = 0; i < text.length; i++) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0;
   return hash.toString(36);
 }
-// Drops the verdicts made against a different context and returns the tiles that lost one.
+// Kept as a small compatibility name for callers that used the old context mark.
+function contextMark() { return evidenceMark(); }
+
+function normalizeEvidenceSnapshot(raw) {
+  if (!Array.isArray(raw)) return null;
+  const out = raw.map(item => ({
+    id: String(item?.id ?? item?.tileId ?? ''),
+    text: typeof item?.text === 'string' ? exactText(item.text) : '',
+  }));
+  if (out.some(item => !item.id || !item.text)) return null;
+  const ids = new Set(out.map(item => item.id));
+  return ids.size === out.length ? out : null;
+}
+
+function checkIsCurrent(tile, check = tile?.check, current = evidenceSnapshot()) {
+  if (!tile || !check || !Object.hasOwn(VERDICTS, check.verdict)) return false;
+  if (typeof check.claim !== 'string' || check.claim !== String(tile.text ?? '').trim()) return false;
+  const saved = normalizeEvidenceSnapshot(check.evidenceSnapshot);
+  if (!saved || !saved.length || evidenceSnapshotKey(saved) !== evidenceSnapshotKey(current)) return false;
+  if (typeof check.evidenceMark !== 'string' || check.evidenceMark !== evidenceMark(current)) return false;
+  if (check.verdict === 'undecided') {
+    return !check.evidenceTileId && !check.passage && !check.source;
+  }
+  const evidence = current.find(item => item.id === String(check.evidenceTileId ?? ''));
+  if (!evidence || !String(check.passage ?? '').trim()) return false;
+  if (!evidence.text.includes(check.passage)) return false;
+  if (check.source && !evidence.text.includes(check.source)) return false;
+  return true;
+}
+
+// Drops verdicts that are legacy, claim-stale, evidence-stale or internally incomplete.
+// In particular, never upgrade an old check by attaching today's evidence to it.
 function dropStaleChecks() {
-  const mark = contextMark();
+  const current = evidenceSnapshot();
   return state.tiles.filter(tile => {
     if (!tile.check) return false;
-    if (tile.check.context === undefined) { tile.check.context = mark; return false; } // saved before marks existed
-    if (tile.check.context === mark) return false;
+    if (checkIsCurrent(tile, tile.check, current)) return false;
     delete tile.check;
     return true;
   });
 }
+// EVIDENCE_HELPERS_END
 function unmark(tile) {
   const node = $(`.tile[data-id="${tile.id}"]`);
   if (!node) return;
   node.dataset.check = '';
+  node.dataset.publication = '';
   node.querySelectorAll('.verdict, .check-note').forEach(n => n.remove());
 }
 
@@ -294,14 +520,18 @@ function render() {
 
 function renderTile(tile) {
   const working = busy.has(tile.id);
+  const revising = busy.has(revisionId(tile));
+  const workingAny = working || revising;
   const node = el('div', { className: 'tile' + (tile.context ? ' is-context' : '') });
   node.dataset.id = tile.id;
+  node.dataset.proposal = draftProposals.has(tile.id) ? (revising ? 'working' : 'ready') : '';
+  node.dataset.proposalMode = draftProposals.get(tile.id)?.mode || '';
 
   const head = el('div', { className: 'tile-head' });
   const handle = el('span', { className: 'handle', draggable: true, title: 'Drag to rearrange' }, icon('grip', 16));
   const badge = numberControl(tile);
   const remove = el('button', { className: 'icon-btn', title: 'Delete tile', ariaLabel: 'Delete tile' }, icon('x', 16));
-  remove.onclick = () => { checkpoint(); cancel(tile.id); cancel(checkId(tile)); state.tiles = state.tiles.filter(t => t !== tile); if (!state.tiles.length) state.tiles = [newTile()]; render(); };
+  remove.onclick = () => { checkpoint(); cancel(tile.id); cancel(checkId(tile)); cancel(revisionId(tile)); draftProposals.delete(tile.id); state.tiles = state.tiles.filter(t => t !== tile); if (!state.tiles.length) state.tiles = [newTile()]; render(); };
   const expand = el('button', { className: 'icon-btn expand', title: 'Open in a large window', ariaLabel: 'Open in a large window' }, icon('expand', 16));
   expand.onclick = () => openEditor(tile);
   const checking = busy.has(checkId(tile));
@@ -313,6 +543,7 @@ function renderTile(tile) {
   if (tile.check) head.append(verdictMark(tile.check));
   head.append(expand, remove);
   node.dataset.check = tile.check?.verdict || '';
+  node.dataset.publication = tile.check?.verdict === 'refuted' ? 'omitted' : 'allowed';
 
   const area = el('textarea', {
     value: tile.text,
@@ -325,6 +556,7 @@ function renderTile(tile) {
     tile.text = area.value;
     if (tile.check) { delete tile.check; unmark(tile); } // the verdict was for the old wording
     if (tile.context) dropStaleChecks().forEach(unmark); // and the others were for the old context
+    renderLanguageControls();
     save();
   };
   node.append(head);
@@ -334,16 +566,17 @@ function renderTile(tile) {
   if (tile.draft) node.append(renderDraft(tile));
 
   const actions = el('div', { className: 'tile-actions' });
-  const gen = actionButton(working ? 'loader' : 'generate', working ? 'Stop' : 'Generate',
-    'Write this part from the tile, using the context tiles');
-  gen.disabled = tile.context;
-  gen.onclick = () => (busy.has(tile.id) ? cancel(tile.id) : generateTile(tile));
+  const canTryAnother = Boolean(tile.draft.trim());
+  const gen = actionButton(workingAny ? 'loader' : 'generate', workingAny ? 'Stop' : canTryAnother ? 'Try another version' : 'Generate',
+    workingAny ? 'Stop this request' : canTryAnother ? 'Generate a different version without changing this draft' : 'Write this part from the tile, using the context tiles');
+  gen.disabled = tile.context || busy.has(checkId(tile)) || (draftProposals.has(tile.id) && !revising);
+  gen.onclick = () => (working ? cancel(tile.id) : revising ? cancel(revisionId(tile)) : generateTile(tile));
   const split = actionButton('split', 'Split', 'Split into one tile per thesis or topic');
-  split.disabled = working;
+  split.disabled = workingAny || draftProposals.has(tile.id);
   split.onclick = () => splitTile(tile);
   const ctx = actionButton('context', 'Context', 'Use as background only; no text is written directly from it');
   ctx.setAttribute('aria-pressed', String(tile.context));
-  ctx.onclick = () => { checkpoint(); cancel(tile.id); tile.context = !tile.context; render(); };
+  ctx.onclick = () => { checkpoint(); cancel(tile.id); cancel(revisionId(tile)); draftProposals.delete(tile.id); tile.context = !tile.context; render(); };
   const prefs = actionButton('tune', 'Settings', tile.prompt ? 'This tile has its own instructions. Click to change them.' : 'Settings of this tile: its own instructions for the model');
   prefs.classList.add('tile-prefs');
   prefs.setAttribute('aria-pressed', String(Boolean(tile.prompt)));
@@ -363,16 +596,26 @@ function verdictMark(check) {
   const mark = el('span', { className: 'verdict is-' + check.verdict, title: label, role: 'img', ariaLabel: label }, icon(name, 14));
   return mark;
 }
-// One line under the tile head: the reason, and the source when the claim is supported.
+// The check stays outside the article: show its exact evidence and make a contradiction
+// unmistakable instead of quietly turning it into publishable prose.
 function checkNote(check) {
-  const note = el('div', { className: 'check-note', title: [check.reason, check.source].filter(Boolean).join(' – ') });
+  const note = el('div', { className: `check-note is-${check.verdict}`, title: [check.reason, check.passage, check.source].filter(Boolean).join(' – ') });
+  if (check.verdict === 'refuted') {
+    note.append(el('strong', { className: 'label', textContent: 'Contradicted by evidence – omitted from article' }));
+  } else if (check.verdict === 'undecided') {
+    note.append(el('strong', { className: 'label', textContent: 'No supporting or contradicting evidence' }));
+  }
+  if (check.passage) {
+    note.append(el('span', { className: 'passage', textContent: `“${check.passage}”` }));
+  }
   if (check.source) {
     note.append(el('span', { className: 'label', textContent: 'Source' }));
     const url = check.source.match(/https?:\/\/[^\s<>"')\]]+/)?.[0].replace(/[.,;:]+$/, '');
     note.append(url
       ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', textContent: check.source })
       : el('span', { textContent: check.source }));
-  } else {
+  }
+  if (check.reason) {
     note.append(el('span', { textContent: check.reason || VERDICTS[check.verdict].label }));
   }
   return note;
@@ -384,19 +627,109 @@ function actionButton(iconName, label, title) {
 }
 
 function renderDraft(tile) {
+  const proposal = draftProposals.get(tile.id);
+  const working = busy.has(tile.id);
+  const revising = busy.has(revisionId(tile));
   const box = el('div', { className: 'draft' });
   box.tabIndex = 0; // scrolls inside the tile, so it must be reachable by keyboard
-  box.append(el('span', { className: 'label', textContent: 'Draft' }), el('p', { textContent: tile.draft }));
-  if (!busy.has(tile.id)) {
-    const use = el('button', { className: 'link-btn', textContent: 'Use as text', title: 'Replace the tile text with this draft' });
-    use.onclick = () => { checkpoint(); tile.text = tile.draft; tile.draft = ''; render(); };
-    const discard = el('button', { className: 'link-btn', textContent: 'Discard' });
-    discard.onclick = () => { checkpoint(); tile.draft = ''; render(); };
-    const row = el('div', { className: 'flex' });
-    row.append(use, discard);
-    box.append(row);
+  box.dataset.proposal = proposal ? (revising ? 'working' : 'ready') : '';
+  box.dataset.proposalMode = proposal?.mode || '';
+
+  const comparison = el('div', { className: 'draft-comparison' });
+  const current = el('div', { className: 'draft-version draft-current' });
+  current.append(el('span', { className: 'label', textContent: 'Draft' }), el('p', { textContent: tile.draft }));
+  if (!working && !revising) {
+    const use = el('button', { type: 'button', className: 'link-btn', textContent: 'Use as text', title: 'Replace the tile text with this draft' });
+    use.onclick = () => {
+      checkpoint();
+      cancel(revisionId(tile));
+      draftProposals.delete(tile.id);
+      tile.text = tile.draft;
+      tile.draft = '';
+      render();
+    };
+    const discard = el('button', { type: 'button', className: 'link-btn', textContent: 'Discard', title: 'Discard this draft and any proposed revision' });
+    discard.onclick = () => {
+      checkpoint();
+      cancel(revisionId(tile));
+      draftProposals.delete(tile.id);
+      tile.draft = '';
+      render();
+    };
+    const polish = el('button', { type: 'button', className: 'link-btn revision-polish', textContent: 'Polish this draft', title: 'Polish this draft with an optional request' });
+    polish.disabled = Boolean(proposal);
+    polish.onclick = () => openRevisionDialog(tile);
+    const alternative = el('button', { type: 'button', className: 'link-btn revision-alternative', textContent: 'Try another version', title: 'Generate a different version without changing this draft' });
+    alternative.disabled = Boolean(proposal);
+    alternative.onclick = () => startRevision(tile, 'alternative');
+    const row = el('div', { className: 'flex draft-actions' });
+    row.append(use, discard, polish, alternative);
+    current.append(row);
   }
+  comparison.append(current);
+
+  if (proposal) {
+    const proposed = el('div', { className: 'draft-version draft-proposal' });
+    proposed.append(el('span', { className: 'label', textContent: 'Proposed draft' }));
+    const text = el('p', { textContent: proposal.text || (revising ? 'Writing…' : ''), ariaLive: 'polite' });
+    text.dataset.proposalId = tile.id;
+    proposed.append(text);
+    const row = el('div', { className: 'flex proposal-actions' });
+    if (revising) {
+      const stop = el('button', { type: 'button', className: 'link-btn proposal-stop', textContent: 'Stop', title: 'Stop this revision and keep the current draft' });
+      stop.onclick = () => { cancel(revisionId(tile)); draftProposals.delete(tile.id); render(); };
+      row.append(stop);
+    } else if (proposal.text.trim()) {
+      const accept = el('button', { type: 'button', className: 'link-btn proposal-accept', textContent: 'Accept proposal', title: 'Replace the current draft with this proposal' });
+      accept.onclick = () => acceptProposal(tile);
+      const reject = el('button', { type: 'button', className: 'link-btn proposal-reject', textContent: 'Reject proposal', title: 'Remove the proposal and keep the current draft' });
+      reject.onclick = () => rejectProposal(tile);
+      row.append(accept, reject);
+    }
+    proposed.append(row);
+    comparison.append(proposed);
+  }
+  box.append(comparison);
   return box;
+}
+
+function currentProposal(tile, proposal) {
+  return draftProposals.get(tile.id) === proposal && state.tiles.includes(tile)
+    && tile.draft === proposal.sourceDraft && revisionFingerprint() === proposal.sourceFingerprint;
+}
+function proposalTextNodes(tile) {
+  return document.querySelectorAll(`[data-proposal-id="${tile.id}"]`);
+}
+function acceptProposal(tile) {
+  const proposal = draftProposals.get(tile.id);
+  if (!proposal || busy.has(revisionId(tile))) return;
+  if (!currentProposal(tile, proposal) || !proposal.text.trim()) {
+    draftProposals.delete(tile.id);
+    render();
+    return notify('This proposal is out of date. The current draft was kept.');
+  }
+  checkpoint();
+  tile.draft = proposal.text;
+  draftProposals.delete(tile.id);
+  render();
+}
+function rejectProposal(tile) {
+  const proposal = draftProposals.get(tile.id);
+  if (!proposal) return;
+  cancel(revisionId(tile));
+  draftProposals.delete(tile.id);
+  render();
+}
+
+// ---------- draft revision dialog ----------
+let revisionTile = null;
+function openRevisionDialog(tile) {
+  if (!tile.draft.trim()) return notify('Generate a draft first.');
+  if (tileBusy(tile) || draftProposals.has(tile.id)) return;
+  revisionTile = tile.id;
+  $('#revision-request').value = '';
+  $('#revision-dialog').showModal();
+  $('#revision-request').focus();
 }
 
 // ---------- floating editor ----------
@@ -422,8 +755,12 @@ function renderEditor() {
   area.placeholder = tile.context ? 'Background the AI should know: facts, audience, tone, sources…' : 'Notes for this part of the piece…';
   const gen = $('#editor-generate');
   const working = busy.has(tile.id);
+  const revising = busy.has(revisionId(tile));
   gen.hidden = tile.context;
-  gen.innerHTML = icon(working ? 'loader' : 'generate', 18, working ? 'icon-spin' : '') + `<span>${working ? 'Stop' : 'Generate'}</span>`;
+  const canTryAnother = Boolean(tile.draft.trim());
+  const genLabel = working || revising ? 'Stop' : canTryAnother ? 'Try another version' : 'Generate';
+  gen.innerHTML = icon(working || revising ? 'loader' : 'generate', 18, working || revising ? 'icon-spin' : '') + `<span>${genLabel}</span>`;
+  gen.disabled = tile.context || (draftProposals.has(tile.id) && !revising);
   $('#editor-draft').replaceChildren(...(tile.check ? [checkNote(tile.check)] : []), ...(tile.draft ? [renderDraft(tile)] : []));
 }
 function editedTile() { return state.tiles.find(t => t.id === editingTile); }
@@ -529,8 +866,8 @@ function cancel(id) { busy.get(id)?.abort(); }
 
 // The split answer must be JSON. Claude takes a schema; the others are asked in the prompt.
 const JSON_ONLY = '\n\nReply with a single JSON object and nothing else, in this shape: ';
-const SPLIT_JSON = { schema: SPLIT_SCHEMA, hint: JSON_ONLY + '{"tiles": ["first tile text", "second tile text"]}' };
-const CHECK_JSON = { schema: CHECK_SCHEMA, hint: JSON_ONLY + '{"verdict": "supported" | "refuted" | "undecided", "reason": "one sentence", "source": "copied from the context, or empty"}' };
+const SPLIT_JSON = { schema: SPLIT_SCHEMA, hint: JSON_ONLY + '{"boundaries": ["u2", "u4"]}' };
+const CHECK_JSON = { schema: CHECK_SCHEMA, hint: JSON_ONLY + '{"verdict": "supported" | "refuted" | "undecided", "reason": "one sentence", "evidence": {"tileId": "exact context tile id or empty", "passage": "exact passage or empty", "source": "exact source on that tile or empty"}}' };
 
 // Each provider: build() returns the streaming request, chunk() pulls new text out of
 // one server-sent event, and models() describes its "list models" endpoint.
@@ -736,40 +1073,235 @@ async function callModel({ prompt, maxTokens, signal, onText, json = false, syst
 function parseObject(raw) {
   try { return JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)); } catch { return null; }
 }
-function parseTiles(raw) {
-  const tiles = parseObject(raw)?.tiles;
-  if (Array.isArray(tiles)) return tiles.map(s => String(s).trim()).filter(Boolean);
-  throw new Error('The model did not return a usable split. Try again or pick another model.');
+
+// SPLIT_HELPERS_START
+const SPLIT_RESPONSE_ERROR = 'The model did not return a usable split. Try again or pick another model.';
+
+function pushSplitUnit(units, source, start, end) {
+  if (end <= start) return;
+  units.push({ id: `u${units.length + 1}`, start, end, text: source.slice(start, end) });
 }
-const squash = text => text.replace(/\s+/g, ' ').trim();
-// A source counts only when it is supported and written in the context word for word.
-function parseCheck(raw, context) {
+
+function consumeSplitWhitespace(source, start, limit) {
+  let end = start;
+  while (end < limit && /\s/u.test(source[end])) end++;
+  return end;
+}
+
+function paragraphSpans(source) {
+  const spans = [];
+  const paragraphBreak = /\r?\n[ \t]*(?:\r?\n[ \t]*)+/gu;
+  let start = 0;
+  let match;
+  while ((match = paragraphBreak.exec(source))) {
+    const end = match.index + match[0].length;
+    spans.push({ start, end });
+    start = end;
+  }
+  if (start < source.length || !spans.length) spans.push({ start, end: source.length });
+  return spans;
+}
+
+// A unit ends at a sentence boundary when there is one. Otherwise, a paragraph
+// is one unit. Whitespace after a boundary belongs to that unit so every cut is
+// an offset into the original source and joining the pieces is lossless.
+function numberSplitUnits(source) {
+  if (typeof source !== 'string' || !source.length) return [];
+  const units = [];
+  const sentenceEnd = /[.!?…]+(?:["'»”’)}\]]+)?(?=\s|$)/gu;
+  let pendingWhitespaceStart = null;
+  for (const rawSpan of paragraphSpans(source)) {
+    const rawText = source.slice(rawSpan.start, rawSpan.end);
+    if (!rawText.trim()) {
+      pendingWhitespaceStart ??= rawSpan.start;
+      continue;
+    }
+    const span = { start: pendingWhitespaceStart ?? rawSpan.start, end: rawSpan.end };
+    pendingWhitespaceStart = null;
+    let start = span.start;
+    let foundSentence = false;
+    sentenceEnd.lastIndex = span.start;
+    let match;
+    while ((match = sentenceEnd.exec(source))) {
+      if (match.index >= span.end) break;
+      const rawEnd = Math.min(match.index + match[0].length, span.end);
+      const end = consumeSplitWhitespace(source, rawEnd, span.end);
+      if (end <= start) continue;
+      pushSplitUnit(units, source, start, end);
+      start = end;
+      foundSentence = true;
+    }
+    if (start < span.end) pushSplitUnit(units, source, start, span.end);
+  }
+  if (pendingWhitespaceStart !== null && units.length) {
+    const last = units[units.length - 1];
+    last.end = source.length;
+    last.text = source.slice(last.start, last.end);
+  }
+  return units;
+}
+
+function parseSplitBoundaries(raw, units) {
+  let data;
+  try {
+    if (typeof raw !== 'string') throw new Error('not text');
+    data = JSON.parse(raw.trim());
+  } catch {
+    throw new Error(SPLIT_RESPONSE_ERROR);
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error(SPLIT_RESPONSE_ERROR);
+  const keys = Object.keys(data);
+  if (keys.length !== 1 || keys[0] !== 'boundaries' || !Array.isArray(data.boundaries)) {
+    throw new Error(SPLIT_RESPONSE_ERROR);
+  }
+  if (!Array.isArray(units) || units.some(unit => !unit || typeof unit.id !== 'string')) {
+    throw new Error(SPLIT_RESPONSE_ERROR);
+  }
+  const positions = new Map(units.map((unit, index) => [unit.id, index]));
+  if (positions.size !== units.length) throw new Error(SPLIT_RESPONSE_ERROR);
+  let previous = -1;
+  for (const id of data.boundaries) {
+    if (typeof id !== 'string' || !positions.has(id)) throw new Error(SPLIT_RESPONSE_ERROR);
+    const position = positions.get(id);
+    if (position <= previous || position === 0) {
+      throw new Error(SPLIT_RESPONSE_ERROR);
+    }
+    previous = position;
+  }
+  return data.boundaries.slice();
+}
+
+function splitTileVersionMatches(tile, original, tiles) {
+  return Array.isArray(tiles) && tiles.includes(tile)
+    && tile.text === original.text && tile.context === original.context
+    && tile.draft === original.draft && tile.prompt === original.prompt;
+}
+
+function validateSplitUnits(source, units) {
+  if (!Array.isArray(units) || !units.length || units[0].start !== 0) throw new Error(SPLIT_RESPONSE_ERROR);
+  let end = 0;
+  const seen = new Set();
+  for (const unit of units) {
+    if (!unit || typeof unit.id !== 'string' || seen.has(unit.id)
+      || !Number.isInteger(unit.start) || !Number.isInteger(unit.end)
+      || unit.start !== end || unit.end <= unit.start || unit.end > source.length
+      || unit.text !== source.slice(unit.start, unit.end)) {
+      throw new Error(SPLIT_RESPONSE_ERROR);
+    }
+    seen.add(unit.id);
+    end = unit.end;
+  }
+  if (end !== source.length) throw new Error(SPLIT_RESPONSE_ERROR);
+}
+
+function splitOriginalText(source, units, boundaryIds) {
+  if (typeof source !== 'string' || !Array.isArray(boundaryIds)) throw new Error(SPLIT_RESPONSE_ERROR);
+  validateSplitUnits(source, units);
+  const validIds = parseSplitBoundaries(JSON.stringify({ boundaries: boundaryIds }), units);
+  const starts = new Map(units.map(unit => [unit.id, unit.start]));
+  const pieces = [];
+  let start = 0;
+  for (const id of validIds) {
+    const boundary = starts.get(id);
+    pieces.push(source.slice(start, boundary));
+    start = boundary;
+  }
+  pieces.push(source.slice(start));
+  return pieces;
+}
+// SPLIT_HELPERS_END
+
+// EVIDENCE_HELPERS_START
+const squash = text => String(text ?? '').replace(/\s+/g, ' ').trim();
+
+function evidenceTiles(input) {
+  if (Array.isArray(input)) return normalizeEvidenceSnapshot(input) || [];
+  if (Array.isArray(input?.tiles)) return normalizeEvidenceSnapshot(input.tiles) || [];
+  if (input && typeof input === 'object' && (input.id || input.tileId)) return normalizeEvidenceSnapshot([input]) || [];
+  return [];
+}
+
+// The checker must quote one passage from the identified tile. A source from another
+// tile is discarded rather than allowed to travel with the verdict.
+function parseCheck(raw, evidence) {
   const data = parseObject(raw);
   const verdict = String(data?.verdict ?? '').toLowerCase();
-  if (!VERDICTS[verdict]) throw new Error('The model did not return a usable verdict. Try again or pick another model.');
-  const source = squash(String(data.source ?? ''));
-  const quoted = verdict === 'supported' && source && squash(context).includes(source);
-  return { verdict, reason: squash(String(data.reason ?? '')), source: quoted ? source : '' };
+  if (!Object.hasOwn(VERDICTS, verdict)) throw new Error('The model did not return a usable verdict. Try again or pick another model.');
+  const tiles = evidenceTiles(evidence);
+  const supplied = data?.evidence && typeof data.evidence === 'object' && !Array.isArray(data.evidence) ? data.evidence : data || {};
+  const evidenceTileId = exactText(supplied.tileId ?? data?.evidenceTileId ?? data?.tileId ?? '');
+  const passage = exactText(supplied.passage ?? data?.passage ?? '');
+  const source = exactText(supplied.source ?? data?.source ?? '');
+  const reason = squash(String(data?.reason ?? ''));
+  if (verdict === 'undecided') return { verdict, reason, evidenceTileId: '', passage: '', source: '' };
+  const tile = tiles.find(item => item.id === evidenceTileId);
+  if (!tile || !passage || !tile.text.includes(passage)) {
+    throw new Error('The model did not return an exact passage for this verdict. Try again or pick another model.');
+  }
+  return {
+    verdict,
+    reason,
+    evidenceTileId,
+    passage,
+    source: source && tile.text.includes(source) ? source : '',
+  };
+}
+
+// Imported checks are kept in a deliberately narrow shape. Old checks had only a
+// context hash and cannot be proven to refer to the current claim and evidence.
+function normalizeImportedCheck(raw) {
+  if (!raw || typeof raw !== 'object' || !Object.hasOwn(VERDICTS, raw.verdict)) return null;
+  const evidenceSnapshot = normalizeEvidenceSnapshot(raw.evidenceSnapshot);
+  if (typeof raw.claim !== 'string' || !raw.claim.trim() || !evidenceSnapshot) return null;
+  return {
+    verdict: raw.verdict,
+    reason: squash(raw.reason),
+    evidenceTileId: raw.verdict === 'undecided' ? '' : exactText(raw.evidenceTileId),
+    passage: raw.verdict === 'undecided' ? '' : exactText(raw.passage),
+    source: raw.verdict === 'undecided' ? '' : exactText(raw.source),
+    claim: raw.claim.trim(),
+    evidenceSnapshot,
+    evidenceMark: typeof raw.evidenceMark === 'string' ? raw.evidenceMark : '',
+  };
 }
 
 // A tile's own instructions travel with it wherever the tile is sent to the model.
 const tilePrompt = tile => ((tile.prompt || '').trim() ? `\n<instructions>\n${tile.prompt.trim()}\n</instructions>` : '');
-// A check verdict travels with its part, so a claim the context does not back is not written as fact.
-const attr = text => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+const attr = text => String(text ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+const evidenceText = text => String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// A check verdict travels with its part, including the exact passage the model saw.
 function tileCheck(tile) {
   const check = tile.check;
   if (!check) return '';
   const source = check.source ? ` source="${attr(check.source)}"` : '';
-  return `\n<check verdict="${check.verdict}"${source}>${check.reason}</check>`;
+  const tileId = check.evidenceTileId ? ` evidence-tile-id="${attr(check.evidenceTileId)}"` : '';
+  const passage = check.passage ? `\n<evidence-passage>${evidenceText(check.passage)}</evidence-passage>` : '';
+  return `\n<check verdict="${attr(check.verdict)}"${source}${tileId}>${evidenceText(check.reason)}${passage}</check>`;
 }
+// EVIDENCE_HELPERS_END
 // Polish text gets the humanizer-pl rules and the punctuation fix, unless switched off in the settings.
 function polishRules(parts) {
-  const on = state.humanize && pieceIsPolish(parts);
+  const language = resolveOutputLanguage({
+    mode: state.outputLanguage,
+    customLanguage: state.customLanguage,
+    brief: state.brief,
+    parts,
+  });
+  const on = state.humanize && language.id === 'polish';
+  const system = `${SYSTEM}\n\n${outputLanguageInstruction(language)}`;
   return {
     on,
-    system: on ? `${SYSTEM}\n\n${HUMANIZER_INTRO}\n\n${HUMANIZER_PL.text}` : SYSTEM,
+    language,
+    system: on ? `${system}\n\n${HUMANIZER_INTRO}\n\n${HUMANIZER_PL.text}` : system,
     finish: on ? fixPolishPunctuation : text => text,
   };
+}
+function outputLanguageReady() {
+  if (state.outputLanguage === 'other' && !normalizeCustomLanguage(state.customLanguage)) {
+    notify('Enter a custom output language before generating.');
+    return false;
+  }
+  return true;
 }
 // Where the part sits decides how it may begin and end.
 function positionLine(n, total) {
@@ -783,16 +1315,24 @@ function contextBlock() {
   const context = state.tiles.filter(t => t.context && t.text.trim());
   return [
     brief && `<brief>\n${brief}\n</brief>`,
-    ...context.map(t => `<context>\n${t.text.trim()}${tilePrompt(t)}\n</context>`),
+    ...context.map(t => `<context tile-id="${attr(t.id)}">\n${t.text.trim()}${tilePrompt(t)}\n</context>`),
   ].filter(Boolean).join('\n\n');
 }
 
-function partsBlock(parts) {
+// EVIDENCE_HELPERS_START
+function partsBlock(parts, omitDraftFor = null) {
   return parts.map((t, i) => {
-    const draft = t.draft.trim() ? `\n<draft>\n${t.draft.trim()}\n</draft>` : '';
-    return `<part number="${i + 1}">\n<notes>\n${t.text.trim()}\n</notes>${tilePrompt(t)}${tileCheck(t)}${draft}\n</part>`;
+    const check = checkIsCurrent(t) ? t.check : null;
+    // A contradiction is author-facing evidence, never article material. Keep the
+    // check marker so the model knows why the part is absent, but omit notes/drafts.
+    if (check?.verdict === 'refuted') {
+      return `<part number="${i + 1}" status="omitted">${tileCheck({ ...t, check })}\n</part>`;
+    }
+    const draft = t !== omitDraftFor && t.draft.trim() ? `\n<draft>\n${t.draft.trim()}\n</draft>` : '';
+    return `<part number="${i + 1}">\n<notes>\n${t.text.trim()}\n</notes>${tilePrompt(t)}${check ? tileCheck({ ...t, check }) : ''}${draft}\n</part>`;
   }).join('\n\n');
 }
+// EVIDENCE_HELPERS_END
 
 async function run(id, task) {
   if (busy.has(id)) return;
@@ -810,14 +1350,120 @@ async function run(id, task) {
   }
 }
 
+function revisionFingerprint() {
+  return JSON.stringify([
+    state.brief,
+    state.outputLanguage,
+    state.customLanguage,
+    state.humanize,
+    ai.provider,
+    ai.model,
+    state.tiles.map(tile => [tile.id, Boolean(tile.context), tile.text, tile.draft, tile.prompt || '', tile.check || null]),
+  ]);
+}
+
+function revisionPrompt(tile, mode, request, parts, n, sourceDraft) {
+  const polish = mode === 'polish';
+  const direction = polish
+    ? `Polish the existing draft in part ${n}. Keep its meaning, facts, names, numbers and the author's point of view. Improve clarity, flow and wording without adding information.`
+    : `Write a clearly different version of part ${n}, not a polish of the existing draft. Keep every fact and point from the notes, but choose a different structure or phrasing.`;
+  const custom = request.trim()
+    ? `\n\nThe author also asked for this specific change:\n<revision-request>\n${request.trim()}\n</revision-request>`
+    : '';
+  return `${contextBlock()}
+
+Here are all the parts of the article, in order:
+
+${partsBlock(parts, tile)}
+
+The author is revising part ${n} of ${parts.length}.
+
+<draft>
+${sourceDraft}
+</draft>
+
+${direction}
+- ${positionLine(n, parts.length)}
+- Use the draft for wording, not as evidence. Where it conflicts with the notes or a current claim check, follow the notes and the evidence. Do not invent examples, facts, sources or quotations.
+- Length: keep roughly the same length as the current draft unless the author's request says otherwise.
+- Plain paragraphs only: no title, no heading, no Markdown. Use a list only if the notes or request call for one.${custom}`;
+}
+
+function startRevision(tile, mode, request = '') {
+  if (!tile?.draft?.trim()) return notify('Generate a draft first.');
+  if (!outputLanguageReady()) return;
+  dropStaleChecks();
+  if (checkIsCurrent(tile) && tile.check.verdict === 'refuted') {
+    return notify('This claim contradicts the evidence. Resolve the contradiction before revising this part.');
+  }
+  if (tile.context || tileBusy(tile)) return;
+  if (draftProposals.has(tile.id)) return notify('Accept or reject the proposed draft first.');
+
+  const proposal = {
+    sourceDraft: tile.draft,
+    sourceFingerprint: revisionFingerprint(),
+    text: '',
+    mode,
+    request,
+    token: ++proposalToken,
+  };
+  const id = revisionId(tile);
+  const controller = new AbortController();
+  draftProposals.set(tile.id, proposal);
+  busy.set(id, controller);
+  notify('');
+  render();
+
+  const job = (async () => {
+    let completed = false;
+    try {
+      const parts = storyTiles().filter(t => t.text.trim());
+      const n = parts.indexOf(tile) + 1;
+      if (n < 1) throw new Error('Write something in the tile first.');
+      const { system, finish } = polishRules(parts);
+      const raw = await callModel({
+        prompt: revisionPrompt(tile, mode, request, parts, n, proposal.sourceDraft),
+        maxTokens: 16000,
+        signal: controller.signal,
+        system,
+        onText: text => {
+          if (!currentProposal(tile, proposal)) {
+            controller.abort();
+            return;
+          }
+          proposal.text = finish(text);
+          proposalTextNodes(tile).forEach(node => { node.textContent = proposal.text; });
+        },
+      });
+      if (!currentProposal(tile, proposal)) return;
+      proposal.text = finish(raw);
+      if (!proposal.text.trim()) throw new Error('The model returned no text. Try again or pick another model.');
+      completed = true;
+    } catch (err) {
+      if (err.name !== 'AbortError' && currentProposal(tile, proposal)) notify(err.message);
+    } finally {
+      if (busy.get(id) === controller) busy.delete(id);
+      if (!completed && draftProposals.get(tile.id) === proposal) draftProposals.delete(tile.id);
+      render();
+      renderAllButton();
+    }
+  })();
+  renderAllButton();
+  return job;
+}
+
 function generateTile(tile) {
   if (!tile.text.trim()) return notify('Write something in the tile first.');
+  if (!outputLanguageReady()) return;
+  dropStaleChecks();
+  if (checkIsCurrent(tile) && tile.check.verdict === 'refuted') {
+    return notify('This claim contradicts the evidence. Resolve the contradiction before generating this part.');
+  }
+  if (tile.draft.trim()) return startRevision(tile, 'alternative');
+  if (tileBusy(tile)) return;
   return run(tile.id, async signal => {
     const parts = storyTiles().filter(t => t.text.trim());
     const n = parts.indexOf(tile) + 1;
-    const redo = tile.draft.trim()
-      ? `\n- The <draft> in part ${n} is an earlier attempt the author wants replaced. Write a clearly different version, not a polish of it.`
-      : '';
     const prompt = `${contextBlock()}
 
 Here are all the parts of the article, in order:
@@ -829,7 +1475,7 @@ Write part ${n} of ${parts.length}. The other parts are there so you know what c
 - Turn the notes of part ${n} into finished prose. Keep every point they make, in the author's order, and keep the author's phrasing where it already works. If the notes are already finished prose, edit them lightly instead of rewriting.
 - ${positionLine(n, parts.length)}
 - Length: if the brief gives a length for the whole piece, write this part's share of it, judged by how much its notes hold compared with the other parts. Otherwise write one to three paragraphs.
-- Plain paragraphs only: no title, no heading, no Markdown. Use a list only if the notes are a list or the instructions ask for one.${redo}`;
+    - Plain paragraphs only: no title, no heading, no Markdown. Use a list only if the notes are a list or the instructions ask for one.`;
     const { system, finish } = polishRules(parts);
     tile.draft = '';
     render();
@@ -848,53 +1494,84 @@ Write part ${n} of ${parts.length}. The other parts are there so you know what c
 
 function splitTile(tile) {
   if (!tile.text.trim()) return notify('Write or paste something in the tile first.');
+  const original = {
+    text: tile.text,
+    context: tile.context,
+    draft: tile.draft,
+    prompt: tile.prompt,
+  };
+  const units = numberSplitUnits(original.text);
+  if (units.length < 2) return notify('This tile has only one sentence or paragraph, so it was left as it is.');
   return run(tile.id, async signal => {
     render();
-    const prompt = `Split the text below into separate tiles, one per distinct thesis or topic.
+    const numbered = JSON.stringify(units.map(({ id, text }) => ({ id, text })));
+    const prompt = `Choose where the text should be split into separate tiles, one per distinct thesis or topic.
 
-Keep the author's wording: cut the text at its natural seams, do not rewrite, summarise or add anything, and do not drop any content. If the text is about a single thesis, return it as one tile.
+The text is divided into numbered sentence or paragraph units below as JSON. A boundary ID names the first unit of a new tile. Keep the author's wording: select boundaries only. Do not rewrite, summarise, add or drop any content. Return no replacement text. Return an empty boundaries array when one tile is enough.
 
-<text>
-${tile.text.trim()}
-</text>`;
+Return boundary IDs in strictly ascending order, using only the IDs shown below. A boundary may not be the first unit.
+
+<units-json>
+${numbered}
+</units-json>`;
     const raw = await callModel({
       prompt, maxTokens: 16000, signal,
-      json: SPLIT_JSON,
+      json: SPLIT_JSON, system: SPLIT_SYSTEM,
     });
-    const pieces = parseTiles(raw);
+    const boundaries = parseSplitBoundaries(raw, units);
+    // The model must not overwrite edits made while it was answering. The
+    // identity check also covers a tile removed or replaced during the race.
+    if (!splitTileVersionMatches(tile, original, state.tiles)) return;
+    const pieces = splitOriginalText(original.text, units, boundaries);
     if (pieces.length < 2) return notify('This tile already holds a single topic, so it was left as it is.');
     checkpoint();
     const at = state.tiles.indexOf(tile);
-    if (at < 0) return;
-    state.tiles.splice(at, 1, ...pieces.map(text => newTile(text, tile.context)));
+    if (!splitTileVersionMatches(tile, original, state.tiles)) return;
+    state.tiles.splice(at, 1, ...pieces.map(text => {
+      const next = newTile(text, original.context);
+      if (original.prompt) next.prompt = original.prompt;
+      return next;
+    }));
   });
 }
 
 function checkTile(tile) {
   const claim = tile.text.trim();
   if (!claim) return notify('Write the claim in the tile first.');
-  const context = contextBlock();
-  if (!context) return notify('Add a context tile or a brief first: the check reads the claim against them.');
+  const evidence = evidenceSnapshot();
+  const context = evidenceBlock(evidence);
+  if (!evidence.length) return notify('Add a nonempty context tile first: the check uses evidence tiles, not the brief.');
   return run(checkId(tile), async signal => {
-    delete tile.check;
     render();
-    const mark = contextMark(); // if the context changes while the model answers, the verdict is dropped
+    const mark = evidenceMark(evidence); // if evidence changes while the model answers, the verdict is dropped
     const prompt = `${context}
 
-Check this claim against the brief and context above:
+Check this claim against the evidence tiles above:
 
 <claim>
 ${claim}
 </claim>`;
     const raw = await callModel({ prompt, maxTokens: 8000, signal, json: CHECK_JSON, system: CHECK_SYSTEM });
-    if (tile.text.trim() === claim) tile.check = { ...parseCheck(raw, context), context: mark };
+    const parsed = parseCheck(raw, evidence);
+    if (tile.text.trim() === claim && evidenceMark() === mark
+      && evidenceSnapshotKey(evidenceSnapshot()) === evidenceSnapshotKey(evidence)) {
+      tile.check = { ...parsed, claim, evidenceSnapshot: evidence, evidenceMark: mark };
+    }
   });
 }
 
 function generateAll() {
   if (busy.has('all')) return cancel('all');
+  if (!outputLanguageReady()) return;
+  dropStaleChecks();
   const parts = storyTiles().filter(t => t.text.trim() || t.draft.trim());
   if (!parts.length) return notify('Add at least one tile with text that is not marked as context.');
+  if (parts.some(tile => busy.has(checkId(tile)))) {
+    return notify('Wait for the claim check to finish before generating the piece.');
+  }
+  if (!parts.some(tile => !(checkIsCurrent(tile) && tile.check.verdict === 'refuted'))) {
+    return notify('Every story part is contradicted by the evidence. Resolve a contradiction before generating the piece.');
+  }
   const output = $('#output');
   const target = $('#output-text');
   const job = run('all', async signal => {
@@ -942,22 +1619,93 @@ $('#generate-all').onclick = generateAll;
 $('#undo').onclick = () => {
   const previous = history.pop();
   if (previous) {
+    draftProposals.clear();
     const was = JSON.parse(previous);
     if (Array.isArray(was)) {
       state.tiles = was;
-    } else { // the workspace was cleared or replaced: its brief and piece come back with the tiles
+    } else {
       [...busy.keys()].forEach(cancel);
-      state.tiles = was.tiles;
-      state.brief = was.brief;
-      $('#brief').value = state.brief;
-      showPiece(was.piece);
+      state.tiles = Array.isArray(was.tiles) && was.tiles.length ? was.tiles : [newTile()];
+      if (Object.hasOwn(was, 'brief')) {
+        state.brief = String(was.brief ?? '');
+        $('#brief').value = state.brief;
+      }
+      if (Object.hasOwn(was, 'outputLanguage')) state.outputLanguage = normalizeOutputLanguage(was.outputLanguage);
+      if (Object.hasOwn(was, 'customLanguage')) state.customLanguage = normalizeCustomLanguage(was.customLanguage);
+      if (Object.hasOwn(was, 'humanize')) state.humanize = was.humanize !== false;
+      if (Object.hasOwn(was, 'piece')) {
+        showPiece(String(was.piece ?? ''));
+        if (was.piece) setHumanized(was.pieceHumanized === true);
+      }
     }
   }
   $('#undo').disabled = !history.length;
+  renderLanguageControls();
   render();
 };
 $('#brief').value = state.brief;
-$('#brief').oninput = e => { state.brief = e.target.value; dropStaleChecks().forEach(unmark); save(); };
+$('#brief').oninput = e => {
+  state.brief = e.target.value;
+  dropStaleChecks().forEach(unmark);
+  renderLanguageControls();
+  save();
+};
+
+// Output language belongs to the piece, not to an individual model. Auto keeps its
+// selection while showing the language that the brief and story notes currently imply.
+function renderLanguageControls() {
+  const select = $('#output-language');
+  if (!select) return;
+  const mode = normalizeOutputLanguage(state.outputLanguage);
+  const custom = normalizeCustomLanguage(state.customLanguage);
+  state.outputLanguage = mode;
+  state.customLanguage = custom;
+  if (select.value !== mode) select.value = mode;
+  const wrap = $('#custom-language-wrap');
+  const input = $('#custom-language');
+  if (wrap) wrap.hidden = mode !== 'other';
+  if (input && input.value !== custom) input.value = custom;
+  if (input) input.setAttribute('aria-required', String(mode === 'other'));
+  const resolved = resolveOutputLanguage({ mode, customLanguage: custom, brief: state.brief, parts: storyTiles() });
+  const note = $('#language-note');
+  if (note) {
+    note.textContent = mode === 'auto' && resolved.id !== 'auto'
+      ? `Auto currently writes in ${resolved.name}.`
+      : mode === 'other' && !custom
+        ? 'Enter the language for the article.'
+        : '';
+  }
+  Object.assign(document.body.dataset, {
+    outputLanguage: mode,
+    resolvedOutputLanguage: resolved.id,
+  });
+}
+
+$('#output-language').onchange = e => {
+  checkpoint();
+  state.outputLanguage = normalizeOutputLanguage(e.target.value);
+  renderLanguageControls();
+  save();
+};
+let customLanguageEditCheckpointed = false;
+$('#custom-language').onfocus = () => { customLanguageEditCheckpointed = false; };
+$('#custom-language').onchange = e => {
+  if (!customLanguageEditCheckpointed) checkpoint();
+  state.customLanguage = normalizeCustomLanguage(e.target.value);
+  customLanguageEditCheckpointed = false;
+  renderLanguageControls();
+  save();
+};
+$('#custom-language').oninput = e => {
+  if (!customLanguageEditCheckpointed) {
+    checkpoint();
+    customLanguageEditCheckpointed = true;
+  }
+  // Keep the live field untouched while the author types, including spaces in
+  // names such as "Traditional Chinese". Normalisation happens on change/load.
+  state.customLanguage = e.target.value;
+  save();
+};
 
 // ---------- settings: provider, model, key ----------
 // Every change applies at once; there is nothing to save or cancel.
@@ -1064,7 +1812,7 @@ $('#api-key').oninput = e => {
   renderKeyNote();
 };
 $('#load-models').onclick = loadModels;
-$('#humanize').onchange = e => { state.humanize = e.target.checked; save(); };
+$('#humanize').onchange = e => { checkpoint(); state.humanize = e.target.checked; save(); };
 
 $('#editor-text').oninput = e => {
   const tile = editedTile();
@@ -1072,13 +1820,29 @@ $('#editor-text').oninput = e => {
   tile.text = e.target.value;
   if (tile.check) { delete tile.check; $('#editor-draft .check-note')?.remove(); } // the grid redraws when the editor closes
   if (tile.context) dropStaleChecks();
+  renderLanguageControls();
   save();
 };
 $('#editor-generate').onclick = () => {
   const tile = editedTile();
-  if (tile) busy.has(tile.id) ? cancel(tile.id) : generateTile(tile);
+  if (!tile) return;
+  if (busy.has(tile.id)) cancel(tile.id);
+  else if (busy.has(revisionId(tile))) cancel(revisionId(tile));
+  else generateTile(tile);
 };
 $('#editor').onclose = () => { editingTile = null; render(); };
+$('#revision-submit').onclick = () => {
+  const tile = state.tiles.find(t => t.id === revisionTile);
+  const request = $('#revision-request').value.trim();
+  revisionTile = null;
+  $('#revision-dialog').close();
+  if (tile) startRevision(tile, 'polish', request);
+};
+$('#revision-cancel').onclick = () => $('#revision-dialog').close();
+$('#revision-dialog').onclose = () => {
+  revisionTile = null;
+  $('#revision-request').value = '';
+};
 $('#tile-settings').onclose = () => {
   const tile = state.tiles.find(t => t.id === settingsTile);
   settingsTile = null;
@@ -1100,28 +1864,46 @@ function download(name, text, type) {
 }
 // A snapshot holds the brief, every tile (text, context flag, draft, own instructions, check) and the piece.
 function snapshot() {
+  // Export only checks that still bind to the current claim and evidence.
+  dropStaleChecks();
   return {
     app: 'notki-writer', version: 1, savedAt: new Date().toISOString(),
     brief: state.brief,
-    tiles: state.tiles.map(({ text, context, draft, prompt, check }) => ({ text, context, draft, ...(prompt ? { prompt } : {}), ...(check ? { check } : {}) })),
+    outputLanguage: state.outputLanguage,
+    customLanguage: state.customLanguage,
+    humanize: state.humanize,
+    tiles: state.tiles.map(({ id, text, context, draft, prompt, check }) => ({ id, text, context, draft, ...(prompt ? { prompt } : {}), ...(check ? { check } : {}) })),
     piece,
+    pieceHumanized: $('#output')?.dataset.humanized === 'true',
   };
 }
 const saveToDisk = (data = snapshot()) => download(`writer-${data.savedAt.slice(0, 10)}.json`, JSON.stringify(data, null, 2), 'application/json');
 function restore(data) {
   [...busy.keys()].forEach(cancel);
+  draftProposals.clear();
+  revisionTile = null;
   checkpoint(true); // Undo brings the previous tiles, brief and piece back
-  state.tiles = (Array.isArray(data.tiles) ? data.tiles : []).filter(t => t && typeof t === 'object').map(t => ({
-    ...newTile(String(t.text ?? ''), Boolean(t.context)),
-    draft: String(t.draft ?? ''),
-    ...(t.prompt ? { prompt: String(t.prompt) } : {}),
-    // As in parseCheck: only a known verdict counts, and only a supported claim carries a source.
-    ...(Object.hasOwn(VERDICTS, t.check?.verdict) ? { check: { verdict: t.check.verdict, reason: String(t.check.reason ?? ''), source: t.check.verdict === 'supported' ? String(t.check.source ?? '') : '', ...(typeof t.check.context === 'string' ? { context: t.check.context } : {}) } } : {}),
-  }));
+  const usedIds = new Set();
+  state.tiles = (Array.isArray(data.tiles) ? data.tiles : []).filter(t => t && typeof t === 'object').map(t => {
+    const tile = newTile(String(t.text ?? ''), Boolean(t.context));
+    const importedId = safeTileId(typeof t.id === 'string' ? t.id.trim() : '');
+    if (importedId && !usedIds.has(importedId)) tile.id = importedId;
+    usedIds.add(tile.id);
+    tile.draft = String(t.draft ?? '');
+    if (t.prompt) tile.prompt = String(t.prompt);
+    const check = normalizeImportedCheck(t.check);
+    if (check) tile.check = check;
+    return tile;
+  });
   if (!state.tiles.length) state.tiles = [newTile()];
   state.brief = String(data.brief ?? '');
+  state.outputLanguage = normalizeOutputLanguage(data.outputLanguage);
+  state.customLanguage = normalizeCustomLanguage(data.customLanguage);
+  if (Object.hasOwn(data, 'humanize')) state.humanize = data.humanize !== false;
   $('#brief').value = state.brief;
   showPiece(String(data.piece ?? ''));
+  if (data.piece) setHumanized(data.pieceHumanized === true);
+  renderLanguageControls();
   render();
 }
 $('#save-state').onclick = () => saveToDisk();
@@ -1150,9 +1932,15 @@ function savedPieces() {
   } catch { return []; }
 }
 function storeSaved(list) { localStorage.setItem(LS_SAVED, JSON.stringify(list)); }
-const hasWork = () => Boolean(state.brief.trim() || piece.trim() || state.tiles.some(t => t.text.trim() || t.draft.trim() || (t.prompt || '').trim()));
+const hasWork = () => Boolean(
+  state.brief.trim() || piece.trim() || state.outputLanguage !== 'auto' || state.customLanguage.trim()
+  || state.tiles.some(t => t.text.trim() || t.draft.trim() || (t.prompt || '').trim())
+);
 // What a workspace holds, without its name and date: two snapshots are the same work when this matches.
-const workOf = data => JSON.stringify([data.brief ?? '', data.tiles ?? [], data.piece ?? '']);
+const workOf = data => JSON.stringify([
+  data.brief ?? '', data.outputLanguage ?? 'auto', data.customLanguage ?? '',
+  data.tiles ?? [], data.piece ?? '', data.humanize !== false,
+]);
 // Work that opening another piece would lose: there is some, and no kept piece holds exactly it.
 function hasUnsavedWork() {
   if (!hasWork()) return false;
@@ -1166,7 +1954,7 @@ function pieceName(data) {
   return line.length > 60 ? line.slice(0, 57) + '…' : line;
 }
 function clearWorkspace() {
-  restore({ tiles: [], brief: '', piece: '' });
+  restore({ tiles: [], brief: '', piece: '', outputLanguage: 'auto', customLanguage: '' });
   $('#clear-dialog').close();
 }
 function renderSaved() {
@@ -1267,6 +2055,7 @@ try {
   const saved = JSON.parse(localStorage.getItem(STORE)) || {};
   if (typeof saved.piece === 'string' && saved.piece) { showPiece(saved.piece); setHumanized(saved.pieceHumanized === true); }
 } catch { /* nothing saved */ }
+renderLanguageControls();
 render();
 
 // ─── Reveal ───

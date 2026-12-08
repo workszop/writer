@@ -83,7 +83,7 @@
       <li>Open the settings with the gear button in the top bar, choose a provider and a model, and paste your API key.</li>
       <li>In <span class="name">What are you writing?</span> describe the piece in one line: what it is, for whom, how long, in what tone.</li>
       <li>Write one thought per tile. Use <span class="name">Add tile</span> for more, or paste a long text into one tile and press <span class="name">Split</span>.</li>
-      <li>Put background material (facts, sources, notes on the audience) on its own tile and press <span class="name">Context</span> on it.</li>
+      <li>Put evidence on its own tile and press <span class="name">Context</span>. Keep the source name or link next to the passage it supports. Put audience and tone in the brief.</li>
       <li>Drag the tiles into the order of the story.</li>
       <li>Press <span class="name">Generate</span> on a tile to draft that part, or <span class="name">Generate piece</span> in the top bar to write the whole article.</li>
       <li>Edit the piece on the page, then use <span class="name">Copy</span> or <span class="name">Download .md</span>.</li>
@@ -116,7 +116,7 @@
       <tbody>
         <tr><td>Six dots</td><td>Drag the tile by them to a new place.</td></tr>
         <tr><td>Part 1, Part 2…</td><td>Shows where the tile sits in the story. Click it, type a number and press Enter to move the tile there. Escape cancels. A context tile shows Context instead and has no number.</td></tr>
-        <tr><td>Check</td><td>Checks the tile's claim against your brief and context tiles. The result appears as a mark next to the button. See <a href="#check">Checking claims</a>.</td></tr>
+        <tr><td>Check</td><td>Checks the claim against the text of your context tiles, not against the brief. See <a href="#check">Checking claims</a>.</td></tr>
         <tr><td>Arrows</td><td>Opens the tile in a large window for comfortable editing. It has its own Generate button and shows the draft. Close it with Done or Escape.</td></tr>
         <tr><td>X</td><td>Deletes the tile. Undo brings it back.</td></tr>
       </tbody>
@@ -127,7 +127,7 @@
       <thead><tr><th>Button</th><th>What it does</th></tr></thead>
       <tbody>
         <tr><td>Generate</td><td>Drafts this part from the tile's text. Not available on context tiles.</td></tr>
-        <tr><td>Split</td><td>Cuts a long text into several tiles, one per thesis or topic, keeping your wording. A text with a single topic is left as it is.</td></tr>
+        <tr><td>Split</td><td>The model selects where a new topic begins. Writer cuts the original text at those boundaries, preserving wording, punctuation and spaces. If no cut is needed or the answer is invalid, the tile stays unchanged.</td></tr>
         <tr><td>Context</td><td>Turns the tile into background material, or back into a part of the story. The button is filled while the tile is context.</td></tr>
         <tr><td>Settings</td><td>Opens the tile's own instructions for the model, for example "Keep it to three sentences" or "Write this part as a list". They apply to this tile only and win over the brief where the two disagree. The button is filled when a tile has instructions.</td></tr>
       </tbody>
@@ -138,8 +138,8 @@
     <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg></span><h2>Brief and context</h2><span class="rule"></span></div>
     <p>The model sees three kinds of material every time it writes:</p>
     <ul>
-      <li><strong>The brief</strong>, the line under the top bar. It applies to the whole piece. Name the length here if you care about it ("900 words"), and the language if it differs from the language of your tiles.</li>
-      <li><strong>Context tiles.</strong> The model uses them as knowledge but does not write passages from them. Put facts, figures, quotes with their sources, and notes on audience and tone here.</li>
+      <li><strong>The brief</strong>, the line under the top bar. Use it for audience, length and tone. An editorial goal such as "show that attendance doubled" is not evidence that it did.</li>
+      <li><strong>Context tiles.</strong> Put facts, figures and quotes here, together with the source for each. The model uses them as background rather than as sections of the article.</li>
       <li><strong>Story tiles</strong>, in the order they appear on the screen.</li>
     </ul>
     <p>The model is told to stay with your material: every fact, number and quote should come from your tiles, and a source is named only if a context tile names it. When a tile holds little, expect a short text.</p>
@@ -154,7 +154,8 @@
     <ul>
       <li><span class="name">Use as text</span> replaces the tile's text with the draft.</li>
       <li><span class="name">Discard</span> removes the draft.</li>
-      <li>Pressing <span class="name">Generate</span> again asks for a clearly different version.</li>
+      <li>To revise, choose whether to polish the current draft or try another version. For a targeted edit, give a direction such as "Cut this by a third, but keep the quote and both figures."</li>
+      <li>Compare the proposal with the current draft. Accept it to replace the draft, or reject it to keep the original. Unaccepted proposals are temporary: they are not exported, restored on reload, or used to write the whole piece.</li>
     </ul>
     <p>Length: if the brief gives a length for the whole piece, each part gets its share. Otherwise a part comes out at one to three paragraphs. To change one part, write the wish into its Settings.</p>
 
@@ -166,23 +167,24 @@
 
   <section class="band" id="check">
     <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span><h2>Checking claims</h2><span class="rule"></span></div>
-    <p><span class="name">Check</span> asks the model whether the tile's claim holds up against your brief and context tiles. It judges from that material only, not from what the model happens to know, so it needs at least a brief or one context tile.</p>
+    <p><span class="name">Check</span> compares the claim with the text of your context tiles. It needs at least one nonempty context tile. It does not check the web, use the brief as proof, or treat a tile's editorial instructions as evidence. For a useful result, check one factual claim at a time.</p>
     <div class="card"><table>
       <thead><tr><th>Mark</th><th>Meaning</th><th>Line under the tile's top bar</th></tr></thead>
       <tbody>
         <tr><td><span class="verdict is-supported mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>Check mark</td><td>The context supports the claim.</td><td>The source, if the context names one. A web address is a link. Without a source, the reason.</td></tr>
-        <tr><td><span class="verdict is-refuted mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>X</td><td>The context contradicts the claim.</td><td>The reason, in one sentence.</td></tr>
+        <tr><td>X</td><td>The evidence contradicts the claim.</td><td>Review the conflicting passage. This part is omitted until you resolve the contradiction.</td></tr>
         <tr><td><span class="verdict is-undecided mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg></span>Question mark</td><td>The context does not settle it.</td><td>The reason, in one sentence.</td></tr>
       </tbody>
     </table></div>
-    <p>A source is shown only when it stands in your context word for word, so the model cannot make one up.</p>
+    <p>A supported or contradicted verdict needs an exact passage from an identified context tile. If the checker provides a citation, Writer verifies that its text appears on that same tile. Read the passage yourself: a quotation can be genuine without supporting the model's interpretation.</p>
     <h3>How the marks affect the writing</h3>
     <ul>
-      <li>A supported claim with a source: the model is asked to cite that source in the text.</li>
-      <li>A contradicted or unsettled claim stays in the text, but as your view rather than as an established fact.</li>
+      <li>For a supported claim, the writing prompt ties any citation to that specific statement.</li>
+      <li>A contradiction is flagged for you to resolve. It should not be published as a fact or rewritten as your opinion.</li>
+      <li>An unsettled verdict means the evidence does not answer the question. It is not a contradiction. Add a relevant passage and check again.</li>
     </ul>
     <h3>When a mark disappears</h3>
-    <p>A mark belongs to the exact wording it was checked against. It is removed when you edit that tile. All marks are removed when you change the brief or any context tile, including its instructions, or add, delete or switch a context tile. Press Check again afterwards.</p>
+    <p>A mark belongs to the claim and evidence that were checked. If either changes, check again. Editing the brief alone does not change the evidence. Older saved marks that cannot be matched to their original inputs must be checked again.</p>
   </section>
 
   <section class="band band-stone" id="piece">
@@ -227,14 +229,14 @@
         <tr><td>Provider</td><td>OpenAI, Gemini, Claude or OpenRouter. OpenRouter gives access to models of many companies with one key.</td></tr>
         <tr><td>Model</td><td>Pick one from the list. <span class="name">Load models</span> reads the provider's current list. "Custom model ID…" lets you type an ID exactly as the provider names it.</td></tr>
         <tr><td>API key</td><td>Paste the key of the selected provider. Each provider has its own key, and the link under the field leads to the page where you create one.</td></tr>
-        <tr><td>Polish text</td><td>See <a href="#polish">Polish text</a>.</td></tr>
+        <tr><td>Polish style</td><td>See <a href="#polish">Polish text</a>. This changes how Polish is written, not which language Writer uses.</td></tr>
       </tbody>
     </table></div>
     <p>Changes apply at once; Done only closes the window.</p>
     <h3>Where your data goes</h3>
     <ul>
       <li>Keys are stored in this browser only and are sent only to the provider they belong to.</li>
-      <li>When you press Generate, Split or Check, the brief and the tiles involved go to the selected provider. Do not put on a tile what you would not send to that company.</li>
+      <li>Writing sends your brief and article material. Split sends the selected tile's text; Check sends the claim and the text of the context tiles. Do not enter material you would not send to the provider.</li>
       <li>If a key looks like it belongs to another provider, Writer says so under the field.</li>
     </ul>
   </section>
@@ -242,7 +244,7 @@
   <section class="band" id="polish">
     <div class="section-head"><span class="badge-icon badge-lg"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg></span><h2>Polish text</h2><span class="rule"></span></div>
     <p>When the text is in Polish, Writer adds a set of editorial rules (humanizer-pl) so the result reads less like AI text, and corrects the punctuation: Polish quotation marks „…” and en dashes. This applies to Generate on a tile and to Generate piece.</p>
-    <p>Writer decides the language this way: if the brief names a language ("po polsku", "in English"), that decides. Otherwise it looks at whether your tiles are written in Polish.</p>
+    <p>Use <span class="name">Output language</span> to select Polish, English or another language. The selection applies to drafts, revisions and the whole piece. Auto uses the brief and tiles. If you are writing in one language from sources in another, choose the output language explicitly.</p>
     <p>A line under "The piece" tells you when the rules were used. You can switch them off in the model settings. They make each request to the model noticeably larger, which a provider charges for.</p>
   </section>
 
@@ -258,7 +260,7 @@
         <tr><td>The answer hit the length limit</td><td>The text may be cut off. Ask for a shorter piece in the brief, or generate part by part.</td></tr>
         <tr><td>The model declined this request</td><td>The provider's safety filter stopped it. Rephrase the tile.</td></tr>
         <tr><td>The model returned no text / no usable split / no usable verdict</td><td>Try again, or pick another model.</td></tr>
-        <tr><td>Add a context tile or a brief first</td><td>Check has nothing to check against. Add background material and mark it as Context.</td></tr>
+        <tr><td>Add a nonempty context tile first</td><td>Put the relevant evidence on a tile and mark it as Context. The brief does not count as evidence.</td></tr>
         <tr><td>This browser could not store the workspace</td><td>The browser's storage is full or blocked. Download your work, or delete pieces kept in the browser through Clear.</td></tr>
       </tbody>
     </table></div>

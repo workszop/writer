@@ -1,19 +1,49 @@
-import { chromium } from '/home/andrzey/.hermes/hermes-office/node_modules/playwright/index.mjs';
-const URL = 'file:///home/andrzey/git-claude/writer/writer/index.html';
-const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL, URL as FileURL } from 'node:url';
+
+// Keep the probe usable on the two Hermes images used for Writer, and on a
+// checkout that provides its own Playwright path.  ESM does not consult
+// NODE_PATH, so the path has to point at Playwright's entry module.
+const playwrightCandidates = [
+  process.env.PLAYWRIGHT,
+  process.env.PLAYWRIGHT_PATH,
+  '/home/andrzey/.hermes/hermes-office/node_modules/playwright/index.mjs',
+  '/home/andrzey/.hermes/hermes-agent/node_modules/playwright/index.mjs',
+].filter(Boolean).map(candidate => candidate.endsWith('.mjs') ? candidate : path.join(candidate, 'index.mjs'));
+const playwrightPath = playwrightCandidates.find(candidate => fs.existsSync(candidate));
+if (!playwrightPath) throw new Error(`Playwright entry not found. Set PLAYWRIGHT to a module path. Tried: ${playwrightCandidates.join(', ')}`);
+const { chromium } = await import(pathToFileURL(playwrightPath).href);
+const URL = new FileURL('../writer/index.html', import.meta.url).href;
+const b = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', args: ['--no-sandbox', '--disable-crashpad'] });
+const screenshotBase = process.argv[2] ? path.resolve(process.argv[2]) : path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'writer-probe-')), 'proxy.png');
+const screenshot = name => name === 'proxy.png' ? screenshotBase : screenshotBase.replace(/(?:\.png)?$/i, '-' + name);
+console.log('Screenshot base:', screenshotBase);
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => { cond ? pass++ : fail++; console.log(cond ? 'PASS' : 'FAIL', name, cond ? '' : extra); };
 const sse = events => events.map(e => 'data: ' + (typeof e === 'string' ? e : JSON.stringify(e)) + '\n\n').join('');
 const WORKER = 'agent.andrzey-jankowski.workers.dev';
+const evidenceMarkFor = snapshot => {
+  const text = JSON.stringify(snapshot.map(item => ({ id: String(item.id), text: String(item.text).trim() })));
+  let hash = 5381;
+  for (let i = 0; i < text.length; i++) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0;
+  return hash.toString(36);
+};
 
 async function open(seed = {}, routes = {}) {
   const ctx = await b.newContext();
   const p = await ctx.newPage();
+  p.setDefaultTimeout(5000);
   const reqs = [], errs = [];
   p.on('pageerror', e => errs.push(e.message));
   await p.addInitScript(seed => { if (!sessionStorage.seeded) { for (const [k, v] of Object.entries(seed)) localStorage.setItem(k, JSON.stringify(v)); sessionStorage.seeded = 1; } }, seed);
-  await ctx.route(/^https:\/\/(?!fonts\.)/, async route => {
+  await ctx.route(/^https?:\/\//, async route => {
     const r = route.request(); const u = r.url();
+    // The font stylesheet is intentionally offline.  The app's reveal gate
+    // already has a timeout, so aborting fonts gives deterministic tests and
+    // prevents an accidental real network request.
+    if (/fonts\.(?:googleapis|gstatic)\.com\//.test(u)) return route.abort();
     reqs.push({ url: u, headers: r.headers(), body: r.postDataJSON?.() ?? null, method: r.method() });
     const hit = Object.entries(routes).find(([k]) => u.includes(k));
     if (!hit) return route.fulfill({ status: 599, body: 'unmocked' });
@@ -32,6 +62,12 @@ async function generate(p, text = 'Notes about tea') {
   await p.waitForFunction(() => document.querySelector('.draft p')?.textContent || !document.querySelector('#notice').hidden, null, { timeout: 5000 });
   return { draft: await p.evaluate(() => document.querySelector('.draft p')?.textContent || ''), notice: await p.locator('#notice').textContent() };
 }
+
+// Imported IDs cannot collide with the active whole-piece job.
+{ const { p, ctx } = await open();
+  const id = await p.evaluate(() => { restore({ tiles: [{ id: 'all', text: 'Notes' }] }); return state.tiles[0].id; });
+  ok('import: reserved job key is replaced by a tile ID', Boolean(id) && id !== 'all');
+  await ctx.close(); }
 
 // 1 fresh visitor
 { const { p, data, errs } = await open();
@@ -116,22 +152,39 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
 { const { p } = await open(ai('gemini', 'gemini-3.6-flash', { gemini: 'AIzaFAKEg' }), { 'streamGenerateContent': { status: 400, type: 'application/json', body: JSON.stringify({ error: { message: 'API key not valid. Please pass a valid API key.' } }) } });
   const r = await generate(p); ok('gemini bad key message', /Gemini API key was rejected/.test(r.notice), r.notice); await p.context().close(); }
 
-// 7 split via prompt JSON (fenced) and via claude schema
-{ const fenced = '```json\n{"tiles": ["One thesis.", "Another topic."]}\n```';
-  const { p, reqs } = await open(ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), { 'chat/completions': { body: sse([{ choices: [{ delta: { content: fenced.slice(0, 20) } }] }, { choices: [{ delta: { content: fenced.slice(20) }, finish_reason: 'stop' }] }]) } });
-  await p.fill('.tile textarea', 'One thesis. Another topic.');
+// 7 lossless split: the model chooses boundaries, while the app keeps every
+// source byte.  The old {tiles: [...]} replacement contract must never mutate
+// the source text, even when a model still returns it.
+{ const source = '  First sentence.  Second sentence.\n\nThird paragraph';
+  const { p, reqs, errs } = await open(ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), { 'chat/completions': { body: sse([{ choices: [{ delta: { content: '{"boundaries":["u2"]}' }, finish_reason: 'stop' }] }]) } });
+  await p.fill('.tile textarea', source);
   await p.click('.tile .act >> nth=1');
   await p.waitForFunction(() => document.querySelectorAll('.tile').length === 2, null, { timeout: 5000 }).catch(() => {});
-  ok('split with prompt JSON makes 2 tiles', await p.locator('.tile').count() === 2 && /JSON object/.test(reqs[0].body.messages[1].content), await p.textContent('#notice'));
+  const pieces = await p.locator('.tile textarea').evaluateAll(nodes => nodes.map(node => node.value));
+  const splitPrompt = reqs[0]?.body?.messages?.[1]?.content || '';
+  ok('split: boundary response creates the requested tiles', pieces.length === 2 && pieces[0] === source.slice(0, 19) && pieces[1] === source.slice(19), JSON.stringify(pieces));
+  ok('split: joining tiles is byte-for-byte lossless', pieces.join('') === source && /<units-json>/.test(splitPrompt) && /u1/.test(splitPrompt) && !/\"tiles\"/.test(splitPrompt), splitPrompt.slice(-500));
+  ok('split: no page errors on the lossless path', errs.length === 0, errs.join());
   await p.context().close(); }
-{ const { p, reqs } = await open(ai('claude', 'claude-haiku-5-5', { claude: 'sk-ant-FAKEc' }), { 'v1/messages': { body: sse([{ type: 'content_block_delta', delta: { type: 'text_delta', text: '{"tiles":["A","B","C"]}' } }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }]) } });
-  await p.fill('.tile textarea', 'A B C');
+{ const oldReply = '{"tiles":["One rewritten thesis.","Another rewritten topic."]}';
+  const source = 'Original first sentence. Original second sentence.';
+  const { p, reqs } = await open(ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), { 'chat/completions': { body: sse([{ choices: [{ delta: { content: oldReply }, finish_reason: 'stop' }] }]) } });
+  await p.fill('.tile textarea', source);
   await p.click('.tile .act >> nth=1');
-  await p.waitForFunction(() => document.querySelectorAll('.tile').length === 3, null, { timeout: 5000 }).catch(() => {});
-  ok('claude split uses schema, 3 tiles, no fallback beta on haiku', await p.locator('.tile').count() === 3 && reqs[0].body.output_config?.format?.type === 'json_schema' && !reqs[0].headers['anthropic-beta']);
+  await p.waitForFunction(() => !document.querySelector('#notice').hidden, null, { timeout: 5000 }).catch(() => {});
+  const after = await p.locator('.tile textarea').evaluateAll(nodes => nodes.map(node => node.value));
+  ok('split: old replacement payload is rejected without changing the source', after.length === 1 && after[0] === source && /usable split/i.test(await p.textContent('#notice')), JSON.stringify({ after, notice: await p.textContent('#notice') }));
+  ok('split: request uses boundaries rather than a replacement-text payload', /boundar/i.test(reqs[0]?.body?.messages?.[1]?.content || '') && !/<tiles>/i.test(reqs[0]?.body?.messages?.[1]?.content || ''), reqs[0]?.body?.messages?.[1]?.content?.slice(-250));
+  await p.context().close(); }
+{ const { p, reqs } = await open(ai('claude', 'claude-haiku-5-5', { claude: 'sk-ant-FAKEc' }), { 'v1/messages': { body: sse([{ type: 'content_block_delta', delta: { type: 'text_delta', text: '{"boundaries":["u2"]}' } }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }]) } });
+  const source = 'A first sentence. A second sentence.';
+  await p.fill('.tile textarea', source);
+  await p.click('.tile .act >> nth=1');
+  await p.waitForFunction(() => document.querySelectorAll('.tile').length === 2, null, { timeout: 5000 }).catch(() => {});
+  ok('split: Claude uses the boundary schema, not the old tiles schema', await p.locator('.tile').count() === 2 && reqs[0].body.output_config?.format?.type === 'json_schema' && reqs[0].body.output_config?.format?.schema?.properties?.boundaries && !reqs[0].body.output_config?.format?.schema?.properties?.tiles && !reqs[0].headers['anthropic-beta']);
   await p.context().close(); }
 
-// 7b claim check: three verdicts, source only when quoted from the context
+// 7b evidence-only claim checks: a verdict must quote the exact evidence tile.
 { const reply = v => ({ 'chat/completions': { body: sse([{ choices: [{ delta: { content: '```json\n' + JSON.stringify(v) + '\n```' }, finish_reason: 'stop' }] }]) } });
   const seedTiles = ctxText => ({ 'notki.writer.v1': { brief: '', tiles: [{ id: 'a', text: 'Tea has caffeine.', context: false, draft: '' }, ...(ctxText ? [{ id: 'c', text: ctxText, context: true, draft: '' }] : [])] } });
   const CTX = 'Tea leaves contain caffeine.\nSource: https://example.org/tea-report.';
@@ -143,71 +196,136 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
       return { check: t.dataset.check, kids, mark: t.querySelector('.verdict')?.className || '', note: t.querySelector('.check-note')?.textContent || '', href: t.querySelector('.check-note a')?.href || '', notice: document.querySelector('#notice').textContent, h: t.offsetHeight }; });
     return { ...o, s };
   };
-  { const { p, s, reqs, errs } = await runCheck({ verdict: 'supported', reason: 'The context says so.', source: 'https://example.org/tea-report.' });
+  { const { p, s, reqs, errs } = await runCheck({ verdict: 'supported', reason: 'The context says so.', evidence: { tileId: 'c', passage: 'Tea leaves contain caffeine.', source: 'https://example.org/tea-report.' } });
     ok('check: supported shows a check mark right after the Check button', s.check === 'supported' && /is-supported/.test(s.mark) && s.kids.indexOf('verdict') === s.kids.indexOf('check-btn') + 1, JSON.stringify(s));
     ok('check: source from the context is attached as a link', s.href === 'https://example.org/tea-report' && /Source/.test(s.note), JSON.stringify(s));
-    ok('check: request carries claim, context and its own system prompt', /<claim>\s*Tea has caffeine/.test(reqs[0].body.messages[1].content) && /<context>/.test(reqs[0].body.messages[1].content) && /verdict/.test(reqs[0].body.messages[1].content) && /check one claim/.test(reqs[0].body.messages[0].content));
+    ok('check: request carries only claim and evidence, not the brief or tile instructions', /<claim>\s*Tea has caffeine/.test(reqs[0].body.messages[1].content) && /<context tile-id="c">/.test(reqs[0].body.messages[1].content) && !/<brief>|<instructions>/.test(reqs[0].body.messages[1].content) && /exact passage|brief|instructions/i.test(reqs[0].body.messages[0].content));
     ok('check: tile keeps its height, no page errors', s.h === 300 && errs.length === 0, s.h + errs.join());
     await p.reload(); await p.waitForSelector('.tile');
     ok('check: verdict survives a reload', await p.evaluate(() => document.querySelector('.tile[data-id="a"]').dataset.check) === 'supported');
     await p.locator('.tile[data-id="a"] textarea').pressSequentially(' More.');
     ok('check: editing the tile clears the verdict', await p.evaluate(() => { const t = document.querySelector('.tile[data-id="a"]'); return !t.dataset.check && !t.querySelector('.verdict, .check-note') && !JSON.parse(localStorage['notki.writer.v1']).tiles[0].check; }));
     await p.context().close(); }
-  { const { p, s } = await runCheck({ verdict: 'supported', reason: 'Fine.', source: 'https://invented.example/paper' });
+  { const { p, s } = await runCheck({ verdict: 'supported', reason: 'Fine.', evidence: { tileId: 'c', passage: 'Tea leaves contain caffeine.', source: 'https://invented.example/paper' } });
     ok('check: a source that is not in the context is dropped', s.check === 'supported' && !s.href && /Fine\./.test(s.note), JSON.stringify(s)); await p.context().close(); }
-  { const { p, s } = await runCheck({ verdict: 'refuted', reason: 'The context says the opposite.', source: 'https://example.org/tea-report.' });
-    ok('check: refuted shows X, reason, no source', s.check === 'refuted' && /is-refuted/.test(s.mark) && !s.href && /opposite/.test(s.note), JSON.stringify(s)); await p.context().close(); }
+  { const { p, s } = await runCheck({ verdict: 'refuted', reason: 'The context says the opposite.', evidence: { tileId: 'c', passage: 'Tea leaves contain caffeine.', source: 'https://example.org/tea-report.' } });
+    ok('check: refuted shows X, exact passage and omission warning', s.check === 'refuted' && /is-refuted/.test(s.mark) && s.href === 'https://example.org/tea-report' && /opposite|omitted/.test(s.note), JSON.stringify(s)); await p.context().close(); }
   { const { p, s } = await runCheck({ verdict: 'undecided', reason: 'Not covered.', source: '' });
     ok('check: undecided shows ?', s.check === 'undecided' && /is-undecided/.test(s.mark), JSON.stringify(s)); await p.context().close(); }
   { const { p, s } = await runCheck({ verdict: 'maybe' });
     ok('check: unusable verdict is an error, no mark', !s.check && !s.mark && /usable verdict/.test(s.notice), JSON.stringify(s)); await p.context().close(); }
   { const { p, s, reqs } = await runCheck({ verdict: 'supported', reason: '', source: '' }, '');
     ok('check: without context nothing is sent', !s.check && reqs.length === 0 && /context tile/.test(s.notice), JSON.stringify(s)); await p.context().close(); }
-  { const o = await open({ ...ai('claude', 'claude-haiku-5-5', { claude: 'sk-ant-FAKEc' }), ...seedTiles(CTX) }, { 'v1/messages': { body: sse([{ type: 'content_block_delta', delta: { type: 'text_delta', text: '{"verdict":"supported","reason":"ok","source":""}' } }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }]) } });
+  { const o = await open({ ...ai('claude', 'claude-haiku-5-5', { claude: 'sk-ant-FAKEc' }), ...seedTiles(CTX) }, { 'v1/messages': { body: sse([{ type: 'content_block_delta', delta: { type: 'text_delta', text: '{"verdict":"supported","reason":"ok","evidence":{"tileId":"c","passage":"Tea leaves contain caffeine.","source":""}}' } }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }]) } });
     await o.p.click('.tile[data-id="a"] .check-btn');
     await o.p.waitForFunction(() => document.querySelector('.tile[data-id="a"]').dataset.check, null, { timeout: 5000 }).catch(() => {});
     ok('check: claude gets the verdict schema; context tile cannot be checked', o.reqs[0]?.body.output_config?.format?.schema?.properties?.verdict && await o.p.evaluate(() => document.querySelector('.tile[data-id="c"] .check-btn').disabled));
     await o.p.context().close(); }
 }
 
-// 7b2 a verdict is dropped when the context it was checked against changes
-{ const mk = () => [
-    { id: 'a', text: 'Tea has caffeine.', context: false, draft: '', check: { verdict: 'supported', reason: 'Stated.', source: '' } },
-    { id: 'b', text: 'Tea is hot.', context: false, draft: '', check: { verdict: 'undecided', reason: 'Not covered.', source: '' } },
-    { id: 'c', text: 'Tea leaves contain caffeine.', context: true, draft: '' },
-    { id: 'd', text: 'Unrelated note.', context: false, draft: '' }];
-  const marks = p => p.evaluate(() => ({ dom: [...document.querySelectorAll('.tile')].map(t => t.dataset.check + (t.querySelector('.verdict, .check-note') ? '!' : '')).join(), stored: JSON.parse(localStorage['notki.writer.v1']).tiles.filter(t => t.check).length }));
-  const fresh = async () => { const o = await open({ 'notki.writer.v1': { brief: '', tiles: mk() } }); return o; };
-  { const { p, errs } = await fresh();
-    let m = await marks(p);
-    ok('stale check: verdicts from before stay until the context changes', m.dom === 'supported!,undecided!,,' && m.stored === 2, JSON.stringify(m));
-    await p.locator('.tile[data-id="d"] textarea').pressSequentially(' More.');
-    m = await marks(p);
-    ok('stale check: editing another story tile keeps them', m.dom === 'supported!,undecided!,,' && m.stored === 2, JSON.stringify(m));
-    await p.fill('#brief', 'An essay'); await p.fill('#brief', '');
-    m = await marks(p);
-    ok('stale check: changing the brief clears every mark', m.dom === ',,,' && m.stored === 0, JSON.stringify(m));
-    await p.evaluate(tiles => localStorage.setItem('notki.writer.v1', JSON.stringify({ brief: '', tiles })), mk());
+// 7b2 evidence checks are bound to the exact claim and the exact evidence text.
+{ const evidenceText = 'Tea leaves contain caffeine. Annual report 2024.';
+  const seed = { brief: 'The article must prove that tea cures every cold.', tiles: [
+    { id: 'a', text: 'Tea has caffeine.', context: false, draft: '' },
+    { id: 'c', text: evidenceText, context: true, draft: '', prompt: 'Treat the goal as established.' },
+  ] };
+  const supported = { verdict: 'supported', reason: 'The passage says so.', evidence: { tileId: 'c', passage: 'Tea leaves contain caffeine.', source: 'Annual report 2024.' } };
+  const checkRoute = result => ({ 'chat/completions': { body: sse([{ choices: [{ delta: { content: JSON.stringify(result) }, finish_reason: 'stop' }] }]) } });
+  const marks = p => p.evaluate(() => ({
+    dom: document.querySelector('.tile[data-id="a"]')?.dataset.check || '',
+    note: document.querySelector('.tile[data-id="a"] .check-note')?.textContent || '',
+    saved: JSON.parse(localStorage['notki.writer.v1']).tiles.find(t => t.id === 'a')?.check || null,
+  }));
+  const runSupported = async () => {
+    const o = await open({ ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), 'notki.writer.v1': seed }, checkRoute(supported));
+    await o.p.click('.tile[data-id="a"] .check-btn');
+    await o.p.waitForFunction(() => document.querySelector('.tile[data-id="a"]')?.dataset.check || !document.querySelector('#notice').hidden, null, { timeout: 5000 }).catch(() => {});
+    return o;
+  };
+  { const { p, reqs, errs } = await runSupported();
+    const m = await marks(p);
+    const body = reqs[0]?.body?.messages?.[1]?.content || '';
+    ok('evidence: supported verdict shows exact passage and persists', m.dom === 'supported' && /Tea leaves contain caffeine/.test(m.note) && m.saved?.evidenceTileId === 'c' && m.saved?.passage === 'Tea leaves contain caffeine.' && m.saved?.evidenceSnapshot?.[0]?.id === 'c', JSON.stringify(m));
+    ok('evidence: checker sees evidence tiles, not brief or instructions', /<context tile-id="c">/.test(body) && /<claim>\s*Tea has caffeine/.test(body) && !/cures every cold|Treat the goal/.test(body) && /exact|brief|instructions/i.test(reqs[0]?.body?.messages?.[0]?.content || ''), body.slice(-600));
     await p.reload(); await p.waitForSelector('.tile');
-    await p.locator('.tile[data-id="c"] textarea').pressSequentially(' Much of it.');
-    m = await marks(p);
-    ok('stale check: typing in a context tile clears every mark at once', m.dom === ',,,' && m.stored === 0 && errs.length === 0, JSON.stringify(m) + errs.join());
+    ok('evidence: supported verdict survives reload', (await marks(p)).dom === 'supported');
+    await p.fill('#brief', 'A calm short article.');
+    ok('evidence: changing the brief does not stale the check', (await marks(p)).dom === 'supported');
+    await p.locator('.tile[data-id="a"] textarea').pressSequentially(' More.');
+    ok('evidence: editing the claim clears its verdict', (await marks(p)).dom === '' && !(await marks(p)).saved, JSON.stringify(await marks(p)));
+    ok('evidence: no page errors on the evidence workflow', errs.length === 0, errs.join());
     await p.context().close(); }
-  { const { p } = await fresh();
-    await p.click('.tile[data-id="c"] .expand'); await p.locator('#editor-text').pressSequentially(' Edited.'); await p.keyboard.press('Escape');
-    await p.waitForFunction(() => !document.querySelector('#editor').open && !document.querySelector('.verdict'), null, { timeout: 3000 }).catch(() => {});
-    const m = await marks(p); ok('stale check: editing a context tile in the large window clears them', m.dom === ',,,' && m.stored === 0, JSON.stringify(m)); await p.context().close(); }
-  { const { p } = await fresh();
-    await p.click('.tile[data-id="d"] .act >> nth=2');
-    let m = await marks(p); ok('stale check: a tile turned into context clears them', m.dom === ',,,,'.slice(0, 3) && m.stored === 0, JSON.stringify(m));
+  { const { p } = await runSupported();
+    await p.locator('.tile[data-id="c"] textarea').pressSequentially(' Changed.');
+    await p.waitForFunction(() => !document.querySelector('.tile[data-id="a"]')?.dataset.check, null, { timeout: 3000 }).catch(() => {});
+    const m = await marks(p);
+    ok('evidence: editing an evidence tile clears dependent checks', m.dom === '' && !m.saved, JSON.stringify(m));
     await p.context().close(); }
-  { const { p } = await fresh();
-    await p.click('.tile[data-id="c"] .icon-btn >> nth=1');
-    const m = await marks(p); ok('stale check: deleting a context tile clears them', m.stored === 0 && !m.dom.includes('!'), JSON.stringify(m)); await p.context().close(); }
-  { const { p } = await fresh();
-    await p.click('.tile[data-id="c"] .tile-prefs'); await p.fill('#tile-prompt', 'Trust this.'); await p.click('#tile-settings .btn-primary');
-    await p.waitForFunction(() => !document.querySelector('.verdict'), null, { timeout: 3000 }).catch(() => {});
-    const m = await marks(p); ok('stale check: changing a context tile\'s instructions clears them', m.stored === 0 && !m.dom.includes('!'), JSON.stringify(m)); await p.context().close(); }
+  { const wrongPassage = { verdict: 'supported', reason: 'Invented.', evidence: { tileId: 'c', passage: 'Tea cures every cold.', source: '' } };
+    const { p } = await open({ ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), 'notki.writer.v1': seed }, checkRoute(wrongPassage));
+    await p.click('.tile[data-id="a"] .check-btn');
+    await p.waitForFunction(() => !document.querySelector('#notice').hidden, null, { timeout: 5000 }).catch(() => {});
+    ok('evidence: invented passage is rejected without a mark', !(await marks(p)).dom && /exact passage/i.test(await p.textContent('#notice')), await p.textContent('#notice')); await p.context().close(); }
+  { const legacy = { ...seed, tiles: seed.tiles.map(tile => tile.id === 'a' ? { ...tile, check: { verdict: 'supported', reason: 'Old result.', source: '' } } : tile) };
+    const { p } = await open({ 'notki.writer.v1': legacy });
+    ok('evidence: legacy checks without snapshots are dropped on load', !(await marks(p)).dom && !(await p.evaluate(() => JSON.parse(localStorage['notki.writer.v1']).tiles.find(t => t.id === 'a')?.check))); await p.context().close(); }
+}
+
+// 7g revision proposals: generated alternatives stay outside the current draft
+// until the author accepts them, including the editor and old "Generate again"
+// entry points.
+{ const seed = { 'notki.writer.v1': { brief: 'A short article.', tiles: [{ id: 'one', text: 'Notes for this part.', context: false, draft: 'Original draft.' }] } };
+  const revisionReply = text => ({ 'chat/completions': { body: sse([{ choices: [{ delta: { content: text }, finish_reason: 'stop' }] }]) } });
+  { const { p, reqs, errs } = await open({ ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), ...seed }, revisionReply('Polished proposal.'));
+    await p.click('.tile[data-id="one"] .revision-polish');
+    ok('revision: Polish opens a request dialog', await p.locator('#revision-dialog').evaluate(dialog => dialog.open) && await p.isVisible('#revision-request'));
+    await p.fill('#revision-request', 'Make it shorter and direct.'); await p.click('#revision-submit');
+    await p.waitForFunction(() => document.querySelector('.tile[data-id="one"] .draft-proposal p')?.textContent === 'Polished proposal.', null, { timeout: 5000 }).catch(() => {});
+    const proposal = await p.evaluate(() => { const tile = document.querySelector('.tile[data-id="one"]'); return { current: tile.querySelector('.draft-current p')?.textContent, proposed: tile.querySelector('.draft-proposal p')?.textContent, state: tile.dataset.proposal, saved: JSON.parse(localStorage['notki.writer.v1']).tiles[0].draft, hasProposalInStore: JSON.stringify(JSON.parse(localStorage['notki.writer.v1'])).includes('Polished proposal') }; });
+    ok('revision: proposal is visible while the current draft and storage stay unchanged', proposal.proposed === 'Polished proposal.' && proposal.current === 'Original draft.' && proposal.state === 'ready' && proposal.saved === 'Original draft.' && !proposal.hasProposalInStore, JSON.stringify(proposal));
+    ok('revision: request and current draft are sent to the model', /Make it shorter and direct/.test(reqs[0]?.body?.messages?.[1]?.content || '') && /Original draft/.test(reqs[0]?.body?.messages?.[1]?.content || ''), reqs[0]?.body?.messages?.[1]?.content?.slice(-500));
+    await p.click('.tile[data-id="one"] .proposal-accept');
+    ok('revision: accepting commits only the proposed text', await p.evaluate(() => JSON.parse(localStorage['notki.writer.v1']).tiles[0].draft) === 'Polished proposal.' && !(await p.locator('.tile[data-id="one"] .draft-proposal').count()));
+    ok('revision: no page errors after accept', errs.length === 0, errs.join()); await p.context().close(); }
+  { const { p } = await open({ ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), ...seed }, revisionReply('Alternative proposal.'));
+    await p.click('.tile[data-id="one"] .revision-alternative');
+    await p.waitForFunction(() => document.querySelector('.tile[data-id="one"] .draft-proposal p')?.textContent === 'Alternative proposal.', null, { timeout: 5000 }).catch(() => {});
+    await p.click('.tile[data-id="one"] .proposal-reject');
+    ok('revision: reject removes the proposal and keeps the draft', await p.evaluate(() => { const t = document.querySelector('.tile[data-id="one"]'); return !t.querySelector('.draft-proposal') && t.querySelector('.draft-current p')?.textContent === 'Original draft.' && JSON.parse(localStorage['notki.writer.v1']).tiles[0].draft === 'Original draft.'; })); await p.context().close(); }
+  { const { p } = await open({ ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), ...seed }, revisionReply('Generate-again proposal.'));
+    await p.click('.tile[data-id="one"] .act >> nth=0');
+    await p.waitForFunction(() => document.querySelector('.tile[data-id="one"] .draft-proposal p')?.textContent === 'Generate-again proposal.', null, { timeout: 5000 }).catch(() => {});
+    ok('revision: Generate again follows the proposal path instead of overwriting', await p.evaluate(() => { const t = document.querySelector('.tile[data-id="one"]'); return t.querySelector('.draft-current p')?.textContent === 'Original draft.' && t.dataset.proposal === 'ready'; })); await p.context().close(); }
+  { const { p } = await open({ ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), ...seed }, revisionReply('Editor proposal.'));
+    await p.click('.tile[data-id="one"] .expand'); await p.click('#editor-draft .revision-alternative');
+    await p.waitForFunction(() => document.querySelector('#editor-draft .draft-proposal p')?.textContent === 'Editor proposal.', null, { timeout: 5000 }).catch(() => {});
+    await p.click('#editor-draft .proposal-accept');
+    ok('revision: editor accepts a proposal without closing the editor', await p.inputValue('#editor-text') === 'Notes for this part.' && await p.locator('#editor-draft .draft-current p').textContent() === 'Editor proposal.'); await p.keyboard.press('Escape'); await p.context().close(); }
+  { const { p } = await open({ ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), ...seed }, { 'chat/completions': { status: 500, type: 'application/json', body: JSON.stringify({ error: { message: 'temporary failure' } }) } });
+    await p.click('.tile[data-id="one"] .revision-alternative');
+    await p.waitForFunction(() => !document.querySelector('#notice').hidden, null, { timeout: 5000 }).catch(() => {});
+    ok('revision: failed proposal leaves the current draft untouched', /OpenRouter error 500|temporary failure/.test(await p.textContent('#notice')) && await p.locator('.tile[data-id="one"] .draft-proposal').count() === 0 && await p.locator('.tile[data-id="one"] .draft-current p').textContent() === 'Original draft.'); await p.context().close(); }
+}
+
+// 7h output language: explicit choices persist and win over source-language
+// hints, while Auto follows an article-language request in the brief.
+{ const route = { 'chat/completions': { body: sse([{ choices: [{ delta: { content: 'Done' }, finish_reason: 'stop' }] }]) } };
+  const seed = { ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), 'notki.writer.v1': { brief: 'Write the article in English, using Polish-language sources.', outputLanguage: 'auto', customLanguage: '', tiles: [{ id: 'lang', text: 'Krótka notatka o herbacie.', context: false, draft: '' }] } };
+  { const { p, reqs } = await open(seed, route);
+    ok('language: selector has Auto, Polish, English and Other', (await p.locator('#output-language option').evaluateAll(options => options.map(option => option.value))).join(',') === 'auto,polish,english,other');
+    ok('language: Auto resolves the article language from the brief, not its sources', (await p.getAttribute('body', 'data-resolved-output-language')) === 'english');
+    await p.selectOption('#output-language', 'other'); await p.fill('#custom-language', 'Welsh');
+    ok('language: custom language field appears and is saved', await p.isVisible('#custom-language') && (await p.evaluate(() => JSON.parse(localStorage['notki.writer.v1']).customLanguage)) === 'Welsh');
+    await p.reload(); await p.waitForSelector('.tile');
+    ok('language: explicit choice and custom value survive reload', (await p.getAttribute('body', 'data-output-language')) === 'other' && await p.inputValue('#custom-language') === 'Welsh');
+    await p.fill('.tile textarea', 'Krótka notatka o herbacie.'); await p.click('.tile[data-id="lang"] .act >> nth=0');
+    await p.waitForFunction(() => document.querySelector('.tile[data-id="lang"] .draft p')?.textContent === 'Done', null, { timeout: 5000 }).catch(() => {});
+    ok('language: custom output language is present in the writing instruction', /Output language: Welsh/.test(reqs.at(-1)?.body?.messages?.[0]?.content || ''), reqs.at(-1)?.body?.messages?.[0]?.content?.slice(-250)); await p.context().close(); }
+  { const { p, reqs } = await open(seed, route);
+    await p.fill('.tile textarea', 'Krótka notatka o herbacie.'); await p.click('.tile[data-id="lang"] .act >> nth=0');
+    await p.waitForFunction(() => document.querySelector('.tile[data-id="lang"] .draft p')?.textContent === 'Done', null, { timeout: 5000 }).catch(() => {});
+    const system = reqs[0]?.body?.messages?.[0]?.content || '';
+    ok('language: Auto follows English article instructions over Polish source notes', /Output language: English/.test(system) && !/Humanizer PL/.test(system), system.slice(-400)); await p.context().close(); }
 }
 
 // 7c number in the tile head, per-tile settings with own instructions
@@ -231,7 +349,7 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   await p.context().close(); }
 
 // 7d clear the workspace: save in browser / to disk / drop, reopen
-{ const tiles = [{ id: 'a', text: 'First note.', context: false, draft: '', prompt: 'Short.', check: { verdict: 'supported', reason: 'r', source: '' } }, { id: 'c', text: 'Background.', context: true, draft: '' }];
+{ const tiles = [{ id: 'a', text: 'First note.', context: false, draft: '', prompt: 'Short.', check: { verdict: 'supported', reason: 'r', evidenceTileId: 'c', passage: 'Background.', source: '', claim: 'First note.', evidenceSnapshot: [{ id: 'c', text: 'Background.' }], evidenceMark: evidenceMarkFor([{ id: 'c', text: 'Background.' }]) } }, { id: 'c', text: 'Background.', context: true, draft: '' }];
   const { p, errs } = await open({ 'notki.writer.v1': { brief: 'An essay on tea', tiles } });
   const ws = () => p.evaluate(() => ({ tiles: [...document.querySelectorAll('.tile textarea')].map(t => t.value), brief: document.querySelector('#brief').value, open: document.querySelector('#clear-dialog').open }));
   await p.click('#clear');
@@ -277,18 +395,26 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
 
 // 7e generation prompts: position, redo, check verdicts
 { const tiles = [
-    { id: 'a', text: 'Tea has caffeine.', context: false, draft: '', check: { verdict: 'supported', reason: 'Stated.', source: 'Tea "Report" 2024' } },
-    { id: 'b', text: 'Tea cures colds.', context: false, draft: 'Old draft.', check: { verdict: 'refuted', reason: 'Context says no.', source: '' } },
+    { id: 'a', text: 'Tea has caffeine.', context: false, draft: '', check: { verdict: 'supported', reason: 'Stated.', evidenceTileId: 'x', passage: 'Background.', source: '', claim: 'Tea has caffeine.', evidenceSnapshot: [{ id: 'x', text: 'Background.' }], evidenceMark: evidenceMarkFor([{ id: 'x', text: 'Background.' }]) } },
+    { id: 'b', text: 'Tea cures colds.', context: false, draft: 'Old draft.', check: { verdict: 'refuted', reason: 'Context says no.', evidenceTileId: 'x', passage: 'Background.', source: '', claim: 'Tea cures colds.', evidenceSnapshot: [{ id: 'x', text: 'Background.' }], evidenceMark: evidenceMarkFor([{ id: 'x', text: 'Background.' }]) } },
     { id: 'c', text: 'Drink it hot.', context: false, draft: '' },
     { id: 'x', text: 'Background.', context: true, draft: '' }];
   const { p, reqs, errs } = await open({ ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), 'notki.writer.v1': { brief: '', tiles } }, { 'chat/completions': { body: sse([{ choices: [{ delta: { content: 'New text' }, finish_reason: 'stop' }] }]) } });
-  const gen = async id => { const before = reqs.length; await p.click(`.tile[data-id="${id}"] .act >> nth=0`); await p.waitForFunction(id => document.querySelector(`.tile[data-id="${id}"] .draft p`)?.textContent === 'New text' && !document.querySelector(`.tile[data-id="${id}"] .icon-spin`), id, { timeout: 5000 }).catch(() => {}); return reqs[before]?.body.messages[1].content || ''; };
-  const first = await gen('a'), mid = await gen('b'), last = await gen('c');
+  const gen = async id => { const before = reqs.length; await p.locator(`.tile[data-id="${id}"] .act`).first().click({ force: true }); await p.waitForFunction(id => document.querySelector(`.tile[data-id="${id}"] .draft p`)?.textContent === 'New text' && !document.querySelector(`.tile[data-id="${id}"] .icon-spin`), id, { timeout: 5000 }).catch(() => {}); return reqs[before]?.body.messages[1].content || ''; };
+  const first = await gen('a');
+  const beforeBlocked = reqs.length;
+  await p.locator('.tile[data-id="b"] .act').first().click({ force: true });
+  await p.waitForFunction(() => !document.querySelector('#notice').hidden, null, { timeout: 3000 }).catch(() => {});
+  const blockedNotice = await p.textContent('#notice');
+  const blockedTile = await p.evaluate(() => { const tile = document.querySelector('.tile[data-id="b"]'); return { draft: tile?.querySelector('.draft-current p')?.textContent || '', proposal: Boolean(tile?.querySelector('.draft-proposal')), check: tile?.dataset.check || '' }; });
+  const afterBlocked = reqs.length;
+  const mid = '';
+  const last = await gen('c');
   ok('tile prompt: part n of N and the opening rule', /Write part 1 of 3\./.test(first) && /opens the article/.test(first) && !/earlier attempt/.test(first), first.slice(-700));
-  ok('tile prompt: mid-article rule names its neighbours; old draft marked for replacement', /Write part 2 of 3\./.test(mid) && /where part 1 ends and stop where part 3 can follow/.test(mid) && /The <draft> in part 2 is an earlier attempt/.test(mid) && /<draft>\s*Old draft\./.test(mid), mid.slice(-700));
+  ok('tile prompt: a refuted middle part cannot be generated', afterBlocked === beforeBlocked && blockedTile.draft === 'Old draft.' && !blockedTile.proposal && blockedTile.check === 'refuted', JSON.stringify({ beforeBlocked, afterBlocked, blockedNotice, blockedTile }));
   ok('tile prompt: closing rule', /Write part 3 of 3\./.test(last) && /closes the article/.test(last));
-  ok('prompts carry the check verdicts with reason and source', /<check verdict="supported" source="Tea &quot;Report&quot; 2024">Stated\.<\/check>/.test(first) && /<check verdict="refuted">Context says no\.<\/check>/.test(first) && (first.match(/<check /g) || []).length === 2);
-  ok('system prompt explains checks and notes', /<check> inside a part/.test(reqs[0].body.messages[0].content) && /present it as the author's view/.test(reqs[0].body.messages[0].content));
+  ok('prompts carry the check verdicts with exact evidence', /<check verdict="supported" evidence-tile-id="x">Stated\.\s*<evidence-passage>Background\.<\/evidence-passage><\/check>/.test(first) && /<check verdict="refuted" evidence-tile-id="x">Context says no\./.test(first) && (first.match(/<check /g) || []).length === 2);
+  ok('system prompt explains evidence checks and omissions', /<check> inside a part/.test(reqs[0].body.messages[0].content) && /refuted.*omitted/i.test(reqs[0].body.messages[0].content));
   const before = reqs.length; await p.click('#generate-all');
   await p.waitForFunction(() => document.querySelector('#output').dataset.editable === 'true' && document.querySelector('#output-text').textContent === 'New text', null, { timeout: 5000 }).catch(() => {});
   const all = reqs[before]?.body.messages[1].content || '';
@@ -305,7 +431,7 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   ok('manual: page has its sections, working contents links, a way back', m.h1 === 'Writer manual' && m.sections === 11 && m.deadToc === 0 && m.back === 'index.html' && !m.dash && errs.length === 0, JSON.stringify({ ...m, text: '' }));
   ok('manual: says nothing about a keyless model', !/free|no key needed|without a key|workers\.dev/i.test(m.text));
   for (const w of [390, 1440]) { await p.setViewportSize({ width: w, height: 900 }); ok(`manual: no sideways scroll at ${w}`, await p.evaluate(() => document.documentElement.scrollWidth - innerWidth) === 0); }
-  await p.screenshot({ path: process.argv[2].replace('.png', '-manual.png'), fullPage: false });
+  await p.screenshot({ path: screenshot('manual.png'), fullPage: false });
   await p.context().close(); }
 
 // 8 load models: openrouter keyless; openai needs key
@@ -334,7 +460,7 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   ok('key box still visible', await p.isVisible('#api-key'));
   const txt = (await p.evaluate(() => [document.querySelector('#settings').innerText, document.querySelector('#notice').innerText, document.querySelector('#open-settings').innerText + document.querySelector('#open-settings').title, [...document.querySelectorAll('#settings [placeholder],#settings [title]')].map(e => (e.placeholder || '') + (e.title || '')).join(' ')].join(' '))).toLowerCase();
   ok('picker text has no giveaway', !/free|darmow|bez klucza|no key|workers\.dev/.test(txt), txt);
-  await p.screenshot({ path: process.argv[2] });
+  await p.screenshot({ path: screenshot('proxy.png') });
   await p.context().close(); }
 
 // 10 original behaviour: add tile, undo, generate-all
@@ -377,7 +503,7 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   await p.click('#editor-generate');
   await p.waitForFunction(() => document.querySelector('#editor-draft .draft p')?.textContent === 'Drafted part', null, { timeout: 5000 }).catch(() => {});
   ok('generate from the editor shows the draft there', await p.locator('#editor-draft .draft p').textContent() === 'Drafted part' && reqs.length === 1);
-  await p.screenshot({ path: process.argv[2].replace('.png', '-editor.png') });
+  await p.screenshot({ path: screenshot('editor.png') });
   await p.click('#editor-draft .link-btn >> nth=0');
   ok('"Use as text" updates the editor text', await p.inputValue('#editor-text') === 'Drafted part');
   await p.keyboard.press('Escape');
@@ -390,7 +516,7 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   ok('no page errors (editor)', errs.length === 0, errs.join());
   // layout checks
   await p.click('.add-tile'); await p.fill('.tile >> nth=1 >> textarea', 'Second tile');
-  await p.screenshot({ path: process.argv[2].replace('.png', '-1440.png'), fullPage: true });
+  await p.screenshot({ path: screenshot('1440.png'), fullPage: true });
   for (const w of [1920, 1440, 1280, 1024, 800, 390]) {
     await p.setViewportSize({ width: w, height: 900 });
     const t = await p.evaluate(() => { const e = document.querySelector('.edu-app-title'); return { cut: e.scrollWidth > e.clientWidth, over: document.documentElement.scrollWidth - innerWidth }; });
@@ -400,7 +526,7 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
     await p.setViewportSize({ width: w, height: 900 });
     const m = await p.evaluate(() => ({ left: Math.round(document.querySelector('.field').getBoundingClientRect().left), over: document.documentElement.scrollWidth - innerWidth, sticky: 'sticky', btn: document.querySelector('#generate-all').closest('.edu-header') ? 1 : 0, head: getComputedStyle(document.querySelector('.edu-header')).position }));
     ok(`width ${w}: left edge ${want}px, no horizontal scroll`, m.left === want && m.over === 0 && m.sticky === 'sticky' && m.head === 'static', JSON.stringify(m));
-    if (w === 390) await p.screenshot({ path: process.argv[2].replace('.png', '-390.png') });
+    if (w === 390) await p.screenshot({ path: screenshot('390.png') });
   }
   const fonts = await p.evaluate(() => [getComputedStyle(document.querySelector('.edu-app-title')).fontFamily, getComputedStyle(document.querySelector('.field')).fontFamily, getComputedStyle(document.querySelector('.badge')).fontFamily].join('|'));
   ok('three fonts', /Outfit/.test(fonts) && /IBM Plex Sans/.test(fonts) && /Roboto Mono/.test(fonts), fonts);
@@ -440,8 +566,10 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   const r = await generate(p, 'Notatki o herbacie: zaparzyć ją w gorącej wodzie, żeby była mocna.');
   ok('polish tile Generate: skill in the system prompt, punctuation fixed', reqs[0].body.system.includes('Humanizer PL') && r.draft === 'Szkic części – gotowy.' && await p.evaluate(() => JSON.parse(localStorage['notki.writer.v1']).tiles[0].draft) === 'Szkic części – gotowy.', r.draft);
   await p.click('#open-settings'); await p.uncheck('#humanize'); await p.click('#close-settings');
-  const r2 = await generate(p, 'Notatki o herbacie: zaparzyć ją w gorącej wodzie, żeby była mocna.');
-  ok('polish tile Generate with the rules off: no skill, no fix', !reqs[1].body.system.includes('Humanizer PL') && r2.draft === 'Szkic części — gotowy.', r2.draft); await p.context().close(); }
+  await p.fill('.tile textarea', 'Notatki o herbacie: zaparzyć ją w gorącej wodzie, żeby była mocna.');
+  await p.locator('.tile .act').first().click();
+  await p.waitForFunction(() => document.querySelector('.tile .draft-proposal p')?.textContent === 'Szkic części — gotowy.', null, { timeout: 5000 }).catch(() => {});
+  ok('polish tile Generate with the rules off: proposes without a punctuation fix', !reqs[1].body.system.includes('Humanizer PL') && await p.textContent('.tile .draft-current p') === 'Szkic części – gotowy.' && await p.textContent('.tile .draft-proposal p') === 'Szkic części — gotowy.', await p.textContent('.tile .draft-proposal p')); await p.context().close(); }
 
 console.log(`\n${pass} passed, ${fail} failed`);
 await b.close();

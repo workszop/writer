@@ -58,6 +58,20 @@
       <label for="brief">What are you writing?</label>
       <input class="input" id="brief" type="text" placeholder="e.g. A 900-word opinion piece for teachers, informal tone, in Polish">
     </div>
+    <div class="field language-field">
+      <label for="output-language">Output language</label>
+      <select class="input" id="output-language">
+        <option value="auto">Auto</option>
+        <option value="polish">Polish</option>
+        <option value="english">English</option>
+        <option value="other">Other</option>
+      </select>
+      <div id="custom-language-wrap" hidden>
+        <label for="custom-language">Custom language</label>
+        <input class="input" id="custom-language" type="text" maxlength="80" autocomplete="off" placeholder="e.g. Welsh or 日本語">
+      </div>
+      <p class="hint" id="language-note" aria-live="polite"></p>
+    </div>
     <div class="notice" id="notice" hidden role="alert"></div>
   </section>
 
@@ -93,8 +107,8 @@
     <div><input class="input" id="api-key" type="password" autocomplete="new-password" spellcheck="false"></div>
     <p class="hint key-note" id="key-note" hidden role="status"></p>
     <p class="hint">Kept in this browser only and sent only to <span id="key-host"></span>. Create one at <a id="key-link" target="_blank" rel="noopener"></a>.</p>
-    <label for="humanize">Polish text</label>
-    <label class="check"><input type="checkbox" id="humanize"> <span>Write Polish text with the humanizer-pl rules, so it reads less like AI text. Used when a tile or the whole piece is generated.</span></label>
+    <label for="humanize">Polish style</label>
+    <label class="check"><input type="checkbox" id="humanize"> <span>Use the humanizer-pl editorial rules when the output language is Polish, so it reads less like AI text. Used when a tile or the whole piece is generated.</span></label>
     <div class="flex dialog-actions">
       <a class="manual-link" id="manual-link" href="manual.html" target="_blank" rel="noopener">User manual</a>
       <span class="spacer"></span>
@@ -138,6 +152,19 @@
     <p class="hint">Sent to the model together with this tile, on top of the brief. Leave empty to use the brief alone.</p>
     <div class="flex dialog-actions">
       <button class="btn btn-primary" value="close">Done</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="revision-dialog" aria-labelledby="revision-title">
+  <form method="dialog">
+    <h2 id="revision-title">Polish this draft</h2>
+    <p class="hint revision-lead">The current draft stays unchanged until you accept the proposed version.</p>
+    <label class="label" for="revision-request">Optional revision request</label>
+    <textarea class="input" id="revision-request" rows="5" placeholder="e.g. Make it shorter and more direct."></textarea>
+    <div class="flex dialog-actions">
+      <button type="button" class="btn btn-ghost" id="revision-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="revision-submit">Polish draft</button>
     </div>
   </form>
 </dialog>

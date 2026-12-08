@@ -1,0 +1,14 @@
+# UX audit output (probe.mjs stays tracked)
+ux-audit/evidence/
+ux-audit/UX_AUDIT*
+ux-audit/report.json
+
+# Local design and review notes
+mockups/
+plans/
+superpowers/
+progress.md
+review*.md
+*.plan.md
+*.draft.*
+scratch/
