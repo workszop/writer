@@ -440,11 +440,11 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   ok('piece prompt: new rules, checks included; no page errors', /Write the complete article\./.test(all) && /the notes win/.test(all) && /first line is the title as plain text/.test(all) && (all.match(/<check /g) || []).length === 2 && errs.length === 0, all.slice(-500) + errs.join());
   await p.context().close(); }
 
-// 7f user manual: linked from the model settings, loads clean
+// 7f user manual: linked from the settings, loads clean
 { const { p, errs } = await open();
   await p.click('#open-settings');
   const link = await p.evaluate(() => { const a = document.querySelector('#settings #manual-link'); return { href: a.getAttribute('href'), target: a.target, shown: a.offsetWidth > 0 }; });
-  ok('manual: link in the model settings', link.href === 'manual.html' && link.target === '_blank' && link.shown, JSON.stringify(link));
+  ok('manual: link in the settings', link.href === 'manual.html' && link.target === '_blank' && link.shown, JSON.stringify(link));
   await p.goto(URL.replace('index.html', 'manual.html'));
   const m = await p.evaluate(() => ({ h1: document.querySelector('h1').textContent, sections: document.querySelectorAll('main section[id]').length, deadToc: [...document.querySelectorAll('.toc a')].filter(a => !document.querySelector(a.getAttribute('href'))).length, back: document.querySelector('.edu-header a.btn').getAttribute('href'), dash: document.body.innerText.includes('—'), text: document.body.innerText }));
   ok('manual: page has its sections, working contents links, a way back', m.h1 === 'Writer manual' && m.sections === 11 && m.deadToc === 0 && m.back === 'index.html' && !m.dash && errs.length === 0, JSON.stringify({ ...m, text: '' }));
