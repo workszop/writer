@@ -21,9 +21,18 @@ const LANGUAGE_NAMES = Object.freeze({
   polish: 'Polish', english: 'English', german: 'German', french: 'French',
   spanish: 'Spanish', italian: 'Italian', ukrainian: 'Ukrainian', czech: 'Czech',
 });
-const SOURCE_WORDS = /\b(?:source|sources|reference|references|citation|citations|material|materials|document|documents|źródł(?:o|a|ach)|referencj(?:a|e|ach)|materiał(?:y|ach))\b/iu;
-const OUTPUT_WORDS = /\b(?:write|rewrite|draft|compose|produce|generate|create|return|answer|respond|reply|publish|article|piece|text|output|copy|story|version|napisz|pisz|stwórz|twórz|artykuł|tekst|wersj(?:a|ę)|odpowiedź)\b/iu;
-const LANGUAGE_PHRASE = /\b(?:in|into)\s+([\p{L}-]+)|\bpo\s+([\p{L}-]+)|\bw\s+(?:języku|jezyku)\s+([\p{L}-]+)/giu;
+// \b only knows ASCII letters, so it never matches beside "ź" or "ł" ("źródła", "artykuł").
+// These two mark the edge of a word in any script.
+const WORD_START = String.raw`(?:^|[^\p{L}\p{N}_])`;
+const WORD_END = String.raw`(?![\p{L}\p{N}_])`;
+const wordPattern = (words, flags = 'iu') => new RegExp(`${WORD_START}(?:${words})${WORD_END}`, flags);
+const SOURCE_WORDS = wordPattern('source|sources|reference|references|citation|citations|material|materials|document|documents|źródł(?:o|a|ach)|referencj(?:a|e|ach)|materiał(?:y|ach)');
+const OUTPUT_WORDS = wordPattern('write|rewrite|draft|compose|produce|generate|create|return|answer|respond|reply|publish|article|piece|text|output|copy|story|version|napisz|pisz|stwórz|twórz|artykuł|tekst|wersj(?:a|ę)|odpowiedź');
+const LANGUAGE_PHRASE = new RegExp(String.raw`${WORD_START}(?:(?:in|into)\s+([\p{L}-]+)|po\s+([\p{L}-]+)|w\s+(?:języku|jezyku)\s+([\p{L}-]+))`, 'giu');
+const ENGLISH_WORDS = wordPattern('the|and|of|to|in|for|with|on|is|are|this|that|a|an', 'giu');
+// Several of those are everyday words elsewhere ("in" and "an" in German, "a" in Italian,
+// "to" in Polish), so common words that English does not have count against it.
+const OTHER_LANGUAGE_WORDS = wordPattern('der|das|und|ist|nicht|ein|eine|für|auf|von|oder|auch|le|les|une|des|du|que|qui|dans|avec|sur|pas|nous|sont|el|es|una|por|con|para|como|pero|il|che|di|della|sono|gli|nel|de|het|een|niet|voor|og|och|det|ikke|inte|w|z|nie|się|sie|jest|dla|oraz|czy|jak|lub|na|je|se', 'giu');
 
 function normalizeOutputLanguage(value) {
   const id = String(value ?? '').trim().toLowerCase();
@@ -57,10 +66,40 @@ function storyNotesLanguage(parts) {
   if (letters.length && polishLetters.length / letters.length >= 0.02) return { id: 'polish', name: 'Polish' };
 
   // Auto should not translate source material just because a context tile is English.
-  // This fallback only applies to story notes, and requires several common English words.
-  const englishWords = text.match(/\b(?:the|and|of|to|in|for|with|on|is|are|this|that|a|an)\b/giu) || [];
-  if (englishWords.length >= 2) return { id: 'english', name: 'English' };
+  // This fallback only applies to story notes, and requires several common English words
+  // that clearly outnumber the words of other languages. When in doubt it stays Auto,
+  // which leaves the notes' language to the model instead of forcing a translation.
+  const count = pattern => (text.match(pattern) || []).length;
+  const english = count(ENGLISH_WORDS);
+  const otherLanguage = count(OTHER_LANGUAGE_WORDS);
+  const otherScript = count(/(?!\p{Script=Latin})\p{L}/gu);
+  if (english >= 2 && english >= otherLanguage * 4 && otherScript * 5 < letters.length) return { id: 'english', name: 'English' };
   return { id: 'auto', name: 'Auto' };
+}
+
+// "in Japanese" asks for a language the app has no alias for; "in Warsaw", "in an
+// informal tone" and "po prostu" say nothing about the language. English names come
+// from the browser's own list; Polish ones are recognised by their ending ("po japońsku").
+let otherLanguageNames = null;
+function englishLanguageNames() {
+  if (otherLanguageNames) return otherLanguageNames;
+  otherLanguageNames = new Set(['mandarin', 'cantonese', 'filipino', 'farsi', 'flemish']);
+  try {
+    const names = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' });
+    const letters = 'abcdefghijklmnopqrstuvwxyz';
+    for (const first of letters) {
+      for (const second of letters) {
+        const name = names.of(first + second);
+        if (name) otherLanguageNames.add(foldedLanguageToken(name));
+      }
+    }
+  } catch { /* no language names in this runtime: only the few above are recognised */ }
+  return otherLanguageNames;
+}
+function namesUnknownLanguage(match) {
+  if (match[3]) return true; // "w języku …" is always about a language
+  if (match[2]) return /(?:sku|cku)$/.test(foldedLanguageToken(match[2]));
+  return englishLanguageNames().has(foldedLanguageToken(match[1]));
 }
 
 function detectBriefOutputLanguage(brief) {
@@ -77,7 +116,7 @@ function detectBriefOutputLanguage(brief) {
     if (!id) {
       // We cannot safely name an unsupported language, but an explicit output
       // request must still prevent Auto from guessing from the notes.
-      if (score > 0) candidates.push({ id: 'unknown', defer: true, score, position: match.index });
+      if (score > 0 && namesUnknownLanguage(match)) candidates.push({ id: 'unknown', defer: true, score, position: match.index });
       continue;
     }
     candidates.push({ id, name: LANGUAGE_NAMES[id], score, position: match.index });
@@ -535,7 +574,7 @@ function renderTile(tile) {
   const expand = el('button', { className: 'icon-btn expand', title: 'Open in a large window', ariaLabel: 'Open in a large window' }, icon('expand', 16));
   expand.onclick = () => openEditor(tile);
   const checking = busy.has(checkId(tile));
-  const check = el('button', { className: 'check-btn', title: checking ? 'Stop the check' : 'Check this claim against the context tiles and the brief' },
+  const check = el('button', { className: 'check-btn', title: checking ? 'Stop the check' : 'Check this claim against the text of the context tiles' },
     checking ? icon('loader', 14, 'icon-spin') + '<span>Stop</span>' : '<span>Check</span>');
   check.disabled = tile.context;
   check.onclick = () => (busy.has(checkId(tile)) ? cancel(checkId(tile)) : checkTile(tile));
@@ -569,7 +608,8 @@ function renderTile(tile) {
   const canTryAnother = Boolean(tile.draft.trim());
   const gen = actionButton(workingAny ? 'loader' : 'generate', workingAny ? 'Stop' : canTryAnother ? 'Try another version' : 'Generate',
     workingAny ? 'Stop this request' : canTryAnother ? 'Generate a different version without changing this draft' : 'Write this part from the tile, using the context tiles');
-  gen.disabled = tile.context || busy.has(checkId(tile)) || (draftProposals.has(tile.id) && !revising);
+  // While it reads "Stop" it must stay clickable, also when a check runs on the same tile.
+  gen.disabled = tile.context || (!workingAny && (busy.has(checkId(tile)) || draftProposals.has(tile.id)));
   gen.onclick = () => (working ? cancel(tile.id) : revising ? cancel(revisionId(tile)) : generateTile(tile));
   const split = actionButton('split', 'Split', 'Split into one tile per thesis or topic');
   split.disabled = workingAny || draftProposals.has(tile.id);
@@ -1088,12 +1128,15 @@ function consumeSplitWhitespace(source, start, limit) {
   return end;
 }
 
-function paragraphSpans(source) {
+// Notes are often a list of lines with no full stops and no blank lines between them,
+// so every line break ends a span, not only a blank line. A run of line breaks, with
+// any whitespace-only lines inside it, counts as one break.
+function lineSpans(source) {
   const spans = [];
-  const paragraphBreak = /\r?\n[ \t]*(?:\r?\n[ \t]*)+/gu;
+  const lineBreak = /(?:\r?\n[ \t]*)*\r?\n/gu;
   let start = 0;
   let match;
-  while ((match = paragraphBreak.exec(source))) {
+  while ((match = lineBreak.exec(source))) {
     const end = match.index + match[0].length;
     spans.push({ start, end });
     start = end;
@@ -1102,15 +1145,15 @@ function paragraphSpans(source) {
   return spans;
 }
 
-// A unit ends at a sentence boundary when there is one. Otherwise, a paragraph
-// is one unit. Whitespace after a boundary belongs to that unit so every cut is
-// an offset into the original source and joining the pieces is lossless.
+// A unit ends at a sentence boundary when there is one. Otherwise, a line or
+// paragraph is one unit. Whitespace after a boundary belongs to that unit so every
+// cut is an offset into the original source and joining the pieces is lossless.
 function numberSplitUnits(source) {
   if (typeof source !== 'string' || !source.length) return [];
   const units = [];
   const sentenceEnd = /[.!?…]+(?:["'»”’)}\]]+)?(?=\s|$)/gu;
   let pendingWhitespaceStart = null;
-  for (const rawSpan of paragraphSpans(source)) {
+  for (const rawSpan of lineSpans(source)) {
     const rawText = source.slice(rawSpan.start, rawSpan.end);
     if (!rawText.trim()) {
       pendingWhitespaceStart ??= rawSpan.start;
@@ -1416,6 +1459,15 @@ function startRevision(tile, mode, request = '') {
 
   const job = (async () => {
     let completed = false;
+    let outdated = false;
+    // Out of date while still listed: something it was written from changed (a tile, the
+    // brief, a setting, another tile's draft being written). The author did not stop it,
+    // so the proposal must not vanish without a word.
+    const stillCurrent = () => {
+      if (currentProposal(tile, proposal)) return true;
+      outdated = draftProposals.get(tile.id) === proposal;
+      return false;
+    };
     try {
       const parts = storyTiles().filter(t => t.text.trim());
       const n = parts.indexOf(tile) + 1;
@@ -1427,7 +1479,7 @@ function startRevision(tile, mode, request = '') {
         signal: controller.signal,
         system,
         onText: text => {
-          if (!currentProposal(tile, proposal)) {
+          if (!stillCurrent()) {
             controller.abort();
             return;
           }
@@ -1435,7 +1487,7 @@ function startRevision(tile, mode, request = '') {
           proposalTextNodes(tile).forEach(node => { node.textContent = proposal.text; });
         },
       });
-      if (!currentProposal(tile, proposal)) return;
+      if (!stillCurrent()) return;
       proposal.text = finish(raw);
       if (!proposal.text.trim()) throw new Error('The model returned no text. Try again or pick another model.');
       completed = true;
@@ -1444,6 +1496,7 @@ function startRevision(tile, mode, request = '') {
     } finally {
       if (busy.get(id) === controller) busy.delete(id);
       if (!completed && draftProposals.get(tile.id) === proposal) draftProposals.delete(tile.id);
+      if (outdated) notify('The proposed draft was dropped because the tiles, the brief or the settings changed while it was being written. The current draft was kept.');
       render();
       renderAllButton();
     }
@@ -1475,7 +1528,7 @@ Write part ${n} of ${parts.length}. The other parts are there so you know what c
 - Turn the notes of part ${n} into finished prose. Keep every point they make, in the author's order, and keep the author's phrasing where it already works. If the notes are already finished prose, edit them lightly instead of rewriting.
 - ${positionLine(n, parts.length)}
 - Length: if the brief gives a length for the whole piece, write this part's share of it, judged by how much its notes hold compared with the other parts. Otherwise write one to three paragraphs.
-    - Plain paragraphs only: no title, no heading, no Markdown. Use a list only if the notes are a list or the instructions ask for one.`;
+- Plain paragraphs only: no title, no heading, no Markdown. Use a list only if the notes are a list or the instructions ask for one.`;
     const { system, finish } = polishRules(parts);
     tile.draft = '';
     render();
@@ -1501,7 +1554,7 @@ function splitTile(tile) {
     prompt: tile.prompt,
   };
   const units = numberSplitUnits(original.text);
-  if (units.length < 2) return notify('This tile has only one sentence or paragraph, so it was left as it is.');
+  if (units.length < 2) return notify('This tile has only one sentence or line, so it was left as it is.');
   return run(tile.id, async signal => {
     render();
     const numbered = JSON.stringify(units.map(({ id, text }) => ({ id, text })));
@@ -1624,7 +1677,11 @@ $('#undo').onclick = () => {
     if (Array.isArray(was)) {
       state.tiles = was;
     } else {
-      [...busy.keys()].forEach(cancel);
+      // Every checkpoint replaces the tile objects, so requests writing into the old ones
+      // are stopped. The piece is only replaced by a whole-workspace checkpoint, so a
+      // tile-level undo leaves a running "Generate piece" alone.
+      const whole = Object.hasOwn(was, 'piece');
+      [...busy.keys()].filter(id => whole || id !== 'all').forEach(cancel);
       state.tiles = Array.isArray(was.tiles) && was.tiles.length ? was.tiles : [newTile()];
       if (Object.hasOwn(was, 'brief')) {
         state.brief = String(was.brief ?? '');
@@ -1937,9 +1994,11 @@ const hasWork = () => Boolean(
   || state.tiles.some(t => t.text.trim() || t.draft.trim() || (t.prompt || '').trim())
 );
 // What a workspace holds, without its name and date: two snapshots are the same work when this matches.
+// Tile ids are left out: pieces kept before ids were saved have none, and a new id is not new work.
 const workOf = data => JSON.stringify([
   data.brief ?? '', data.outputLanguage ?? 'auto', data.customLanguage ?? '',
-  data.tiles ?? [], data.piece ?? '', data.humanize !== false,
+  (Array.isArray(data.tiles) ? data.tiles : []).map(tile => (tile && typeof tile === 'object' ? { ...tile, id: undefined } : tile)),
+  data.piece ?? '', data.humanize !== false,
 ]);
 // Work that opening another piece would lose: there is some, and no kept piece holds exactly it.
 function hasUnsavedWork() {
