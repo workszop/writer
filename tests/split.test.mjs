@@ -17,8 +17,9 @@ this.helpers = {
   parseSplitBoundaries,
   splitTileVersionMatches,
   splitOriginalText,
+  unfenceSplitReply,
 };`, sandbox, { filename: SCRIPT_PATH });
-const { numberSplitUnits, parseSplitBoundaries, splitTileVersionMatches, splitOriginalText } = sandbox.helpers;
+const { numberSplitUnits, parseSplitBoundaries, splitTileVersionMatches, splitOriginalText, unfenceSplitReply } = sandbox.helpers;
 
 test('numbers sentence and paragraph units without dropping source whitespace', () => {
   const source = '  First sentence.  Second sentence.\n\nThird paragraph';
@@ -73,6 +74,32 @@ test('accepts only strictly sorted known interior boundary IDs', () => {
     assert.throws(() => parseSplitBoundaries(raw, units), /usable split|boundar/i, raw);
   }
   assert.throws(() => parseSplitBoundaries({ boundaries: ['u2'] }, units), /usable split|boundar/i);
+});
+
+test('unwraps an outer code fence and leaves the strict check to the parser', () => {
+  const units = numberSplitUnits('One. Two. Three.');
+  const object = '{"boundaries":["u2"]}';
+
+  for (const raw of [
+    '```json\n' + object + '\n```',
+    '```\n' + object + '\n```',
+    '  ```JSON\r\n' + object + '\r\n```  \n',
+    '```json\n' + object + '```',
+  ]) {
+    assert.equal(unfenceSplitReply(raw), object, raw);
+    assert.deepEqual(JSON.parse(JSON.stringify(parseSplitBoundaries(unfenceSplitReply(raw), units))), ['u2']);
+  }
+
+  assert.equal(unfenceSplitReply(object), object);
+  assert.equal(unfenceSplitReply(undefined), undefined);
+  for (const raw of [
+    'Here is the split:\n```json\n' + object + '\n```',
+    '```json\n' + object + '\n```\nDone.',
+    '```json\n{"boundaries":["u1"]}\n```',
+    '```json\n["u2"]\n```',
+  ]) {
+    assert.throws(() => parseSplitBoundaries(unfenceSplitReply(raw), units), /usable split|boundar/i, raw);
+  }
 });
 
 test('reconstructs exact original substrings at accepted boundaries', () => {

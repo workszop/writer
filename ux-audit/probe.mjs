@@ -166,6 +166,16 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   ok('split: joining tiles is byte-for-byte lossless', pieces.join('') === source && /<units-json>/.test(splitPrompt) && /u1/.test(splitPrompt) && !/\"tiles\"/.test(splitPrompt), splitPrompt.slice(-500));
   ok('split: no page errors on the lossless path', errs.length === 0, errs.join());
   await p.context().close(); }
+// A provider without a JSON schema may put the object in a code fence.
+{ const source = 'First sentence. Second sentence.';
+  const { p, errs } = await open(ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), { 'chat/completions': { body: sse([{ choices: [{ delta: { content: '```json\n{"boundaries":["u2"]}\n```' }, finish_reason: 'stop' }] }]) } });
+  ok('top bar: the whole-piece button reads Generate and keeps its full name for assistive tech', (await p.textContent('#generate-all')).trim() === 'Generate' && await p.getAttribute('#generate-all', 'aria-label') === 'Generate piece', await p.textContent('#generate-all'));
+  await p.fill('.tile textarea', source);
+  await p.click('.tile .act >> nth=1');
+  await p.waitForFunction(() => document.querySelectorAll('.tile').length === 2, null, { timeout: 5000 }).catch(() => {});
+  const pieces = await p.locator('.tile textarea').evaluateAll(nodes => nodes.map(node => node.value));
+  ok('split: a fenced boundary reply is accepted', pieces.length === 2 && pieces.join('') === source && errs.length === 0, JSON.stringify({ pieces, notice: await p.textContent('#notice'), errs }));
+  await p.context().close(); }
 { const oldReply = '{"tiles":["One rewritten thesis.","Another rewritten topic."]}';
   const source = 'Original first sentence. Original second sentence.';
   const { p, reqs } = await open(ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), { 'chat/completions': { body: sse([{ choices: [{ delta: { content: oldReply }, finish_reason: 'stop' }] }]) } });
@@ -312,15 +322,24 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
 { const route = { 'chat/completions': { body: sse([{ choices: [{ delta: { content: 'Done' }, finish_reason: 'stop' }] }]) } };
   const seed = { ...ai('openrouter', 'openai/gpt-6-luna', { openrouter: 'sk-or-FAKEr' }), 'notki.writer.v1': { brief: 'Write the article in English, using Polish-language sources.', outputLanguage: 'auto', customLanguage: '', tiles: [{ id: 'lang', text: 'Krótka notatka o herbacie.', context: false, draft: '' }] } };
   { const { p, reqs } = await open(seed, route);
+    ok('language: selector sits in the settings dialog, not on the page', await p.locator('#settings #output-language').count() === 1 && !(await p.isVisible('#output-language')));
     ok('language: selector has Auto, Polish, English and Other', (await p.locator('#output-language option').evaluateAll(options => options.map(option => option.value))).join(',') === 'auto,polish,english,other');
     ok('language: Auto resolves the article language from the brief, not its sources', (await p.getAttribute('body', 'data-resolved-output-language')) === 'english');
-    await p.selectOption('#output-language', 'other'); await p.fill('#custom-language', 'Welsh');
+    await p.click('#open-settings'); await p.selectOption('#output-language', 'other');
+    ok('language: Other with no language says what to enter, inside the dialog', await p.isVisible('#language-note') && /Enter the language/.test(await p.textContent('#language-note')));
+    await p.fill('#custom-language', 'Welsh');
     ok('language: custom language field appears and is saved', await p.isVisible('#custom-language') && (await p.evaluate(() => JSON.parse(localStorage['notki.writer.v1']).customLanguage)) === 'Welsh');
     await p.reload(); await p.waitForSelector('.tile');
     ok('language: explicit choice and custom value survive reload', (await p.getAttribute('body', 'data-output-language')) === 'other' && await p.inputValue('#custom-language') === 'Welsh');
     await p.fill('.tile textarea', 'Krótka notatka o herbacie.'); await p.click('.tile[data-id="lang"] .act >> nth=0');
     await p.waitForFunction(() => document.querySelector('.tile[data-id="lang"] .draft p')?.textContent === 'Done', null, { timeout: 5000 }).catch(() => {});
     ok('language: custom output language is present in the writing instruction', /Output language: Welsh/.test(reqs.at(-1)?.body?.messages?.[0]?.content || ''), reqs.at(-1)?.body?.messages?.[0]?.content?.slice(-250)); await p.context().close(); }
+  { const { p, reqs } = await open({ ...seed, 'notki.writer.v1': { ...seed['notki.writer.v1'], outputLanguage: 'other' } }, route);
+    await p.click('#generate-all');
+    await p.waitForFunction(() => document.querySelector('#settings').open, null, { timeout: 5000 }).catch(() => {});
+    const gate = await p.evaluate(() => ({ open: document.querySelector('#settings').open, focus: document.activeElement?.id, notice: document.querySelector('#notice').textContent }));
+    ok('language: a blank Other opens the settings on the language field and sends nothing', gate.open && gate.focus === 'custom-language' && /custom output language in Settings/.test(gate.notice) && reqs.length === 0, JSON.stringify({ gate, reqs: reqs.length }));
+    await p.context().close(); }
   { const { p, reqs } = await open(seed, route);
     await p.fill('.tile textarea', 'Krótka notatka o herbacie.'); await p.click('.tile[data-id="lang"] .act >> nth=0');
     await p.waitForFunction(() => document.querySelector('.tile[data-id="lang"] .draft p')?.textContent === 'Done', null, { timeout: 5000 }).catch(() => {});

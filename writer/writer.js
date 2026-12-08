@@ -1184,6 +1184,15 @@ function numberSplitUnits(source) {
   return units;
 }
 
+// OpenAI, OpenRouter and the free model get no JSON schema and may put the
+// object in a code fence. Only an outer fence is removed; what is inside
+// still goes through the strict check below.
+function unfenceSplitReply(raw) {
+  if (typeof raw !== 'string') return raw;
+  const fenced = raw.trim().match(/^```[a-zA-Z]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$/);
+  return fenced ? fenced[1] : raw;
+}
+
 function parseSplitBoundaries(raw, units) {
   let data;
   try {
@@ -1341,7 +1350,9 @@ function polishRules(parts) {
 }
 function outputLanguageReady() {
   if (state.outputLanguage === 'other' && !normalizeCustomLanguage(state.customLanguage)) {
-    notify('Enter a custom output language before generating.');
+    notify('Enter a custom output language in Settings before generating.');
+    openSettings();
+    $('#custom-language').focus();
     return false;
   }
   return true;
@@ -1571,7 +1582,7 @@ ${numbered}
       prompt, maxTokens: 16000, signal,
       json: SPLIT_JSON, system: SPLIT_SYSTEM,
     });
-    const boundaries = parseSplitBoundaries(raw, units);
+    const boundaries = parseSplitBoundaries(unfenceSplitReply(raw), units);
     // The model must not overwrite edits made while it was answering. The
     // identity check also covers a tile removed or replaced during the race.
     if (!splitTileVersionMatches(tile, original, state.tiles)) return;
@@ -1664,7 +1675,7 @@ function renderAllButton() {
   const working = busy.has('all');
   btn.ariaLabel = working ? 'Stop' : 'Generate piece';
   btn.innerHTML = icon(working ? 'loader' : 'generate', 18, working ? 'icon-spin' : '') +
-    `<span>${working ? 'Stop' : 'Generate piece'}</span>`;
+    `<span>${working ? 'Stop' : 'Generate'}</span>`;
 }
 
 // ---------- page wiring ----------
@@ -1708,7 +1719,8 @@ $('#brief').oninput = e => {
   save();
 };
 
-// Output language belongs to the piece, not to an individual model. Auto keeps its
+// Output language belongs to the piece, not to an individual model: its control
+// sits in the settings dialog, but the value is saved with the piece. Auto keeps its
 // selection while showing the language that the brief and story notes currently imply.
 function renderLanguageControls() {
   const select = $('#output-language');

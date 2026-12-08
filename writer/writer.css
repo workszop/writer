@@ -250,13 +250,6 @@ dialog label { margin-top: 18px; }
 .field-row { gap: 8px; }
 .field-row .input { flex: 1; min-width: 0; }
 #custom-model-wrap { margin-top: 8px; }
-.language-field { margin-top: 16px; max-width: 24rem; }
-.language-field #custom-language-wrap { margin-top: 12px; }
-.language-field #custom-language-wrap > label {
-    display: block; margin-bottom: 8px;
-    font-family: var(--font-mono); font-size: 12px; font-weight: 500;
-    text-transform: uppercase; letter-spacing: .1em; color: var(--ink);
-}
 .hint { font-size: var(--caption); color: var(--ink-3); margin-top: 8px; }
 .hint:empty { display: none; }
 .hint a { color: var(--ink); }

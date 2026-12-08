@@ -73,5 +73,5 @@ test('explicit choices override the brief and produce one writing instruction', 
 
 test('the custom field keeps spaces while typing and generation rejects a blank Other', () => {
   assert.match(SOURCE, /state\.customLanguage = e\.target\.value;/, 'oninput must not trim the live field');
-  assert.match(SOURCE, /Enter a custom output language before generating\./);
+  assert.match(SOURCE, /Enter a custom output language in Settings before generating\./);
 });
