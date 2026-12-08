@@ -309,12 +309,13 @@ for (const [prov, model, key, urlPart, events, check] of cases) {
   await p.context().close(); }
 
 // 8 load models: openrouter keyless; openai needs key
-{ const { p, reqs } = await open(ai('openrouter', 'openai/gpt-6-luna'), { 'openrouter.ai/api/v1/models': { type: 'application/json', body: JSON.stringify({ data: [{ id: 'zeta/z-1', architecture: { output_modalities: ['text'] } }, { id: 'alpha/img', architecture: { output_modalities: ['image'] } }, { id: 'alpha/a-1', architecture: { output_modalities: ['text'] } }] }) } });
+{ const { p, reqs } = await open(ai('openrouter', 'openai/gpt-6-luna'), { 'openrouter.ai/api/v1/models': { type: 'application/json', body: JSON.stringify({ data: [{ id: 'zeta/z-1', architecture: { output_modalities: ['text'] } }, { id: 'alpha/img', architecture: { output_modalities: ['image'] } }, { id: 'alpha/a-1', architecture: { output_modalities: ['text'] } }, { id: 'alpha/a-1:batch', architecture: { output_modalities: ['text'] } }] }) } });
   await p.click('#open-settings'); await p.click('#load-models');
   await p.waitForFunction(() => /models available/.test(document.querySelector('#models-status').textContent), null, { timeout: 5000 }).catch(() => {});
   const opts = await p.locator('#model option').allTextContents();
   ok('openrouter list loads without key, text models only', opts.includes('zeta/z-1') && opts.includes('alpha/a-1') && !opts.includes('alpha/img') && !reqs[0].headers.authorization, opts.join());
   await p.selectOption('#model', 'zeta/z-1');
+  ok('openrouter list leaves out :batch entries (Batch API only)', !opts.some(o => o.endsWith(':batch')), opts.join());
   ok('loaded model selectable', (await p.evaluate(() => document.body.dataset.model)) === 'zeta/z-1');
   await p.selectOption('#provider', 'openai'); const n = reqs.length; await p.click('#load-models');
   ok('openai list asks for key first', /Add your OpenAI API key/.test(await p.textContent('#models-status')) && reqs.length === n);

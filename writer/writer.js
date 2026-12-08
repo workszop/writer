@@ -607,12 +607,13 @@ const PROVIDER_REQUESTS = {
     }),
     chunk: data => data.choices?.[0]?.delta?.content || '',
     // OpenRouter's model list is public, so it loads without a key.
+    // ':batch' entries are served by the Batch API only and fail in a live request, so they are left out.
     models: () => ({
       url: 'https://openrouter.ai/api/v1/models',
       headers: {},
       keyless: true,
       pick: data => (data.data || [])
-        .filter(m => (m.architecture?.output_modalities || ['text']).includes('text'))
+        .filter(m => (m.architecture?.output_modalities || ['text']).includes('text') && !m.id.endsWith(':batch'))
         .map(m => m.id).sort(),
     }),
   },
